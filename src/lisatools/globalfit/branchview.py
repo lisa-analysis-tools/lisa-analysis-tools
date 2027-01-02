@@ -13,7 +13,7 @@ any code::
             view.commit(w, x)
         return state, None
 
-The same lines work in a move and in the loop over ``fit.sample()``.
+The same lines work in an operator and in the loop over ``fit.sample()``.
 """
 
 from __future__ import annotations
@@ -35,12 +35,12 @@ def branch_view(model, state, branch: str) -> "BranchView":
     It works for a branch with a ``signal_gen`` that takes the sampled parameters of one
     source, as in ``fit.add_branch(name, ndim=..., priors=..., signal_gen=...)``, with or
     without a sub-state of your own. In a run on one process it works everywhere. Under
-    several MPI ranks it works in a move that runs on every rank
+    several MPI ranks it works in an operator that runs on every rank
     (:class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`), on the walkers of
     that rank.
 
     Args:
-        model: What a move receives and ``fit.sample()`` yields.
+        model: What an operator receives and ``fit.sample()`` yields.
         state (GFState): The state that comes with it. :meth:`BranchView.commit` changes it.
         branch: Name of the branch.
 
@@ -50,7 +50,7 @@ def branch_view(model, state, branch: str) -> "BranchView":
             branches, for example), or it is a stock branch that keeps more in its
             sub-state than the view writes.
         RuntimeError: The state has more walkers than this process has residuals: a
-            function move under several MPI ranks.
+            function operator under several MPI ranks.
     """
     if branch not in state.branches:
         raise KeyError(f"No branch {branch!r} in this fit. Its branches: {list(state.branches)}.")
@@ -64,13 +64,13 @@ def branch_view(model, state, branch: str) -> "BranchView":
     if isinstance(sub_state, (GBState, MBHState, EMRIState, SOBBHState)):
         raise ValueError(
             f"Branch {branch!r} is a stock branch with a {type(sub_state).__name__}, which holds "
-            "more than a view writes. Sample it with its own moves."
+            "more than a view writes. Sample it with its own operators."
         )
     nwalkers = state.branches[branch].coords.shape[1]
     if len(containers) != nwalkers:
         raise RuntimeError(
             f"This process holds the residuals of {len(containers)} of {nwalkers} walkers. "
-            "Under several MPI ranks a view needs a move that runs on every rank "
+            "Under several MPI ranks a view needs an operator that runs on every rank "
             "(WalkerFanoutMixin). A function works in one process, with fit.sample()."
         )
     return BranchView(containers, state, branch)

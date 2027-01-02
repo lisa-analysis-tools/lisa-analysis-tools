@@ -1572,7 +1572,7 @@ class ModuleSubState(eryn_State):
             raise ValueError(
                 f"[{branch_name}] cold-chain inds mismatch between the main "
                 f"state and its sub-state ({n_bad} differing leaf slots). "
-                "A move updated one representation without the other."
+                "An operator updated one representation without the other."
             )
         main_alive = main_branch.coords[0][main_branch.inds[0]]
         sub_alive = self.coords[0][self.inds[0]]
@@ -1581,7 +1581,7 @@ class ModuleSubState(eryn_State):
             raise ValueError(
                 f"[{branch_name}] cold-chain coords mismatch between the "
                 f"main state and its sub-state ({n_bad} of {len(sub_alive)} "
-                "alive leaves differ). A move updated one representation "
+                "alive leaves differ). An operator updated one representation "
                 "without the other."
             )
 

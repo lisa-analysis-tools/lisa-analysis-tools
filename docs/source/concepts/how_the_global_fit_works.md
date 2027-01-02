@@ -47,11 +47,12 @@ refused. So the fit goes round. Each part is updated while all others stay as th
    +--- next source
 ```
 
-One update of this kind is a *move*. When every move has had its turn, one *iteration* is done, and the
-parameters of all sources are written to the file, the *store*. In the ready-made fit of all sources an
-iteration is:
+The part of the fit that does this for one source, or for one kind, is an *operator*. It receives the state of the
+fit and the residuals, and generates the next state. One proposal inside it is a *move*. When every operator has
+had its turn, one *iteration* is done, and the parameters of all sources are written to the file, the *store*. In
+the ready-made fit of all sources an iteration is:
 
-| Move | What it updates |
+| Operator | What it updates |
 |---|---|
 | `psd_pe` | the level of the instrument noise: two numbers |
 | `galfor_pe` | the foreground, which is the sum of all galactic binaries too faint to fit one by one: five numbers |
@@ -117,7 +118,7 @@ Nobody knows how many galactic binaries can be told apart. So their number is a 
 
 - Every walker has a number of free places. (The code calls a place a *leaf*.) A **birth** proposes a new
   binary in one of them, a **death** proposes to remove one. Such steps are called *reversible jump*, `rj`
-  in the names of the moves. They are accepted or refused by a rule like any other step, so the number of
+  in the names of the operators. They are accepted or refused by a rule like any other step, so the number of
   binaries comes out with its uncertainty.
 - A birth at random parameters would hardly ever fit. So the fit first searches the data with the
   *F-statistic*, a detection statistic on a grid of frequencies and sky positions, and then proposes
@@ -134,7 +135,7 @@ for them.
 
 ## Stages: first search, then measure
 
-A run has one or more *stages*, each with its own list of moves. Two kinds do different things:
+A run has one or more *stages*, each with its own list of operators. Two kinds do different things:
 
 - A **search** has to find the sources. It may use shortcuts, for example maximise over a phase, or stop
   working in bands where nothing changes any more. **Samples from a search are not samples of the
@@ -146,7 +147,7 @@ What ends a stage depends on its kind:
 
 | `kind` | It ends |
 |---|---|
-| `search` | when its moves say that the likelihood does not improve any more. They are repeated inside one iteration, which therefore takes longer |
+| `search` | when its operators say that the likelihood does not improve any more. They are repeated inside one iteration, which therefore takes longer |
 | `rj`, `gb_search` | when the number of sources has stopped growing |
 | `pe` | never. It goes on until the run has made its number of iterations. So a stage after it is not reached |
 
@@ -155,7 +156,7 @@ number start close to their true parameters, and galactic binaries start from no
 simulated mission data *mojito*, galactic binaries start at their true parameters as well. So these fits *measure*;
 they do not show that a source would have been found without help. You can add a search in front, see
 [below](#a-run-to-read) and
-[Change a stage or a move](../howto/configure_a_run.md#change-a-stage-or-a-move). The long runs of the
+[Change a stage or an operator](../howto/configure_a_run.md#change-a-stage-or-an-operator). The long runs of the
 developers have five stages, which a script puts together
 (`scripts/fstat_proposal/run_combined_staged.py`).
 
@@ -174,7 +175,7 @@ On a laptop, one process does everything. On a cluster, a fit is several process
 which calls each of them a *rank*. The usual shape is one GPU for each walker:
 
 ```text
-rank 0   head       walker 0, GPU      also decides which move is next
+rank 0   head       walker 0, GPU      also decides which operator is next
 rank 1   compute    walker 1, GPU
 rank 2   compute    walker 2, GPU
 rank 3   compute    walker 3, GPU
@@ -184,7 +185,7 @@ rank 4   saver      writes the store, so that the others need not wait
 A walker's residual and noise stay on its GPU. Only parameters travel. So more GPUs allow more walkers, or
 fewer walkers on each GPU, which is faster. [Run on a cluster](../howto/run_on_a_cluster.md) has the job
 script, and [Ranks and GPUs in a proposal](../howto/ranks_and_gpus.md) the details for somebody who
-writes a move.
+writes an operator.
 
 ## A run to read
 
@@ -194,7 +195,7 @@ takes about two minutes on a laptop.
 
 ```python
 import numpy as np
-from lisatools.globalfit import Move, Stage
+from lisatools.globalfit import Operator, Stage
 from lisatools.globalfit.stock import erebor
 
 # amplitude, frequency [Hz], its change [Hz/s], 0, phase, inclination, polarization,
@@ -207,7 +208,7 @@ fit = erebor.gb_no_fg_lite(data_mode="synthetic", num_iterations=50, file_store_
                            base_file_name="three", make_diagnostic_plots=False)
 fit.general.gb_injection_params = binaries
 fit.gb.fstat_refit_every = 0                 # one map of birth places for the whole stage
-search = Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")],
+search = Stage("gb_search", kind="rj", operators=[Operator("rj_fstat_search", branch="gb")],
                step_kwargs={"convergence_iter": 5})
 fit.recipe.add_stage(search, before="gb_pe")
 
@@ -252,8 +253,8 @@ will meet:
 | `walker-block layout: ...`, in `global_fit.log` beside it | which process has which walkers and GPU |
 | `FRESH START` or `RESUMING from existing backend ... at stored iteration 30` | a new run, or the continuation of one |
 | `the log-likelihood of the last row is computed anew. The largest difference ... is 0` | a continued run has found the same data and templates as before |
-| `[PSD_TIMING psd pe move] total=0.12s` | a noise move, and its time |
-| `[GF_TIMING] stage=... move=... wall_s=...` | the time of every move. Only on the screen, and only if `GF_MOVE_TIMING=1` is set |
+| `[PSD_TIMING psd pe move] total=0.12s` | an operator of the noise, and its time. The log still uses the old word, *move* |
+| `[GF_TIMING] stage=... move=... wall_s=...` | the time of every operator. Only on the screen, and only if `GF_MOVE_TIMING=1` is set |
 | `[RESIDUAL_SNAPSHOT]` | data and residuals were written to a file next to the store |
 
 ### And the result
@@ -273,9 +274,9 @@ print(f_mhz.sort_values().round(3).groupby("walker").apply(list))
 ```
 
 ```text
-           first_iteration   end  finished moves
-gb_search                0    11      True  None
-gb_pe                   11  <NA>     False  None
+           first_iteration   end  finished operators
+gb_search                0    11      True      None
+gb_pe                   11  <NA>     False      None
 
 walker         0      1      2      3             walker     0  1  2  3
 iteration                                         iteration
@@ -316,7 +317,7 @@ written down:
 
 | What | How | Where you find it |
 |---|---|---|
-| Likelihood of a step | Galactic binaries are scored with fast methods: lookup tables, and a *heterodyne*, which compares with a reference close by. After every move the log-likelihood that is stored is computed from the whole residual again | [Validation](../about/validation.md#the-fast-likelihoods) |
+| Likelihood of a step | Galactic binaries are scored with fast methods: lookup tables, and a *heterodyne*, which compares with a reference close by. After every operator the log-likelihood that is stored is computed from the whole residual again | [Validation](../about/validation.md#the-fast-likelihoods) |
 | Templates of EMRIs | The weakest modes are left out, see `emri.eps` | [Settings](../howto/configure_a_run.md#the-settings-that-matter-most) |
 | Ends of the data | The first and last 20 time steps of the grid, about 20 hours each, are not used: there the wavelet transform is disturbed by the cut | `general.edge_crop_wavelets` |
 | Faint binaries | Below an SNR of 5 there is no binary in the model, only the foreground | The environment variables `GB_OPT_SNR_LIMIT_PE` (5) and `GB_OPT_SNR_LIMIT_SEARCH` (8) |

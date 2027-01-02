@@ -377,8 +377,8 @@ def compose_para_search(recipe, *, anchor="rj_prior_pe") -> list:
     none carries the anchor).
 
     Args:
-        recipe: The stock ``Recipe`` (``stages``, ``add_move``,
-            ``move_names``).
+        recipe: The stock ``Recipe`` (``stages``, ``add_operator``,
+            ``operator_names``).
         anchor (str, optional): The move it goes after. Default
             ``"rj_prior_pe"``.
 
@@ -387,13 +387,13 @@ def compose_para_search(recipe, *, anchor="rj_prior_pe") -> list:
     """
     added = []
     for st in list(getattr(recipe, "stages", [])):
-        names = [m.name for m in st.moves]
+        names = [m.name for m in st.operators]
         if (getattr(st, "kind", None) == "pe" and anchor in names
                 and PARA_SEARCH_MOVE not in names):
-            recipe.add_move(PARA_SEARCH_MOVE, stage=st.name, after=anchor,
-                            branch="gb")
+            recipe.add_operator(PARA_SEARCH_MOVE, stage=st.name, after=anchor,
+                                branch="gb")
             added.append(st.name)
-    if not added and PARA_SEARCH_MOVE not in recipe.move_names():
+    if not added and PARA_SEARCH_MOVE not in recipe.operator_names():
         logger.warning("gb.para_search is on but no PE stage carries %s; %s is "
                        "not composed into the recipe.", anchor, PARA_SEARCH_MOVE)
     elif added:

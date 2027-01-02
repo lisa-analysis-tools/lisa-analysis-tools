@@ -30,7 +30,7 @@ So lisatools keeps a residual and a noise model for every walker. This has its p
 | the windows in which galactic binaries are sampled: a narrow band of the residual, with a copy for the templates | temperature, walker and frequency band | length of the data |
 | tables: the F-statistic grid that proposes new binaries, lookup tables for the waveforms | GPU | their own settings |
 
-Three rules follow from it, and the built-in moves keep them:
+Three rules follow from it, and the built-in operators keep them:
 
 - **No full-size array for each source.** The template of a source is made from its parameters when it
   is needed. Thousands of stored templates would not fit.

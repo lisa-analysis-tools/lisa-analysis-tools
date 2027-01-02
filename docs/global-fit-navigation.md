@@ -31,8 +31,8 @@ launcher (bash; ~500 env knobs)          scripts/fstat_proposal/submit_gf_<run>.
        one MPI rank per GPU + saver       src/lisatools/globalfit/communication/
        (+ a monitor rank)                 src/lisatools/globalfit/monitor/rank.py
   -> eryn steps a Recipe of Stages        src/lisatools/globalfit/recipe.py
-       of Moves, one iteration = one      src/lisatools/globalfit/moves/
-       pass through the stage's moves
+       of Operators, one iteration = one  src/lisatools/globalfit/moves/
+       pass through the stage's operators
   -> the store (HDF5) + sidecars + logs   <run_dir>/<base>_testing.h5, *.log, *.npz
   -> the monitor page + the dashboard     src/lisatools/globalfit/monitor/
                                           scripts/diagnostics/gf_last_iteration.py
@@ -51,9 +51,10 @@ Vocabulary (the user's words; use them):
 | **branch** | one source class in the model: `gb`, `vgb` (verification GBs), `mbh`, `emri`, `sobbh`, `psd`, `galfor` (galactic foreground), optionally `sgwb`. |
 | **leaf** | one source instance of a branch on one walker (an RJ dimension). "Leaves per walker" = the GB population. |
 | **stage** | a phase of the run (`gb_search_seed`, `source_search`, `gb_search_1`, `gb_search_2`, `gb_search_3`, `replica_pe`, `full_pe`, ...). A stage ends by its own rule. |
-| **move** = **proposal** | one eryn move inside a stage (`rj_fstat_search`, `in_model`, `psd_pe`, ...). |
-| **cycle** | one pass through a stage's move list. In search stages a cycle is split into **legs**. |
-| **leg** | the moves up to and including the next `in_model*` move; one stored row per leg (`GB_SEARCH_LEGS=1`). |
+| **operator** | one entry of a stage (`rj_fstat_search`, `in_model`, `psd_pe`, ...): receives the state and the residuals, generates the next state. Called a **move** before 2.0.0b1. Class names, files, env knobs, log lines, the store and most of this page still say "move"; the old API names work. |
+| **move** = **proposal** | strictly: one proposal of a sampler inside an operator (eryn's `StretchMove`, `EigenAxisMove`, ...). |
+| **cycle** | one pass through a stage's list of operators. In search stages a cycle is split into **legs**. |
+| **leg** | the operators up to and including the next `in_model*` one; one stored row per leg (`GB_SEARCH_LEGS=1`). |
 | **row** = **stored iteration** | one saved state in the store; `global_fit.attrs["iteration"]` is the count. |
 | **band** / **sub-band** | the GB frequency bands (1232 at 6-9 months); the unit of GB work, tempering and gating. |
 | **pair** | a (walker, band) pair; the unit the per-walker RJ valve judges. |
@@ -150,7 +151,7 @@ recipe change therefore reaches only NEW stores.
 | `noise.py`, `stochastic.py` | PSD + galfor (+ SGWB) settings, priors (`GALFOR_FK/F1/F2_PRIOR`), start params, the reference-fit pins. |
 | `injections.py`, `transforms.py`, `wrappers.py` | catalogue -> sampling basis, parameter transforms, waveform wrappers. |
 | `variants/all_sources.py` | the production variant (every branch: `gb`, `vgb`, `psd`, `galfor`, `mbh`, `emri`, `sobbh`, + `sgwb` with `FIT_SGWB=1`); the driver replaces its default recipe. `gb_no_fg` (GB only; its module-level `prepare_gb_branch` / `setup_gb_moves` ARE the production GB path), `full_year_combined` (MBH / EMRI / SOBBH on fixed noise), `vgb`, `noise*`, `blank` are the smaller ones. |
-| `stock/base.py` | `StockGlobalFit`, `ENV_ALIASES`, `add_move` / `add_branch` / `sample`. The knob-naming rule: **env knob = the capitalized attribute name**, branch-prefixed. |
+| `stock/base.py` | `StockGlobalFit`, `ENV_ALIASES`, `add_operator` / `add_branch` / `sample`. The knob-naming rule: **env knob = the capitalized attribute name**, branch-prefixed. |
 
 To find which code reads a knob: `grep -rn '"KNOB_NAME"' src/lisatools scripts/fstat_proposal/run_combined_staged.py`.
 Three spellings occur: `env_default("K", ...)` (stock fields),
@@ -168,11 +169,11 @@ Three spellings occur: `env_default("K", ...)` (stock fields),
 | `build_gb_moves`, `build_vgb_moves`, `build_noise_moves` (`build_psd_moves` is its deprecated wrapper, no callers), the `SourceMoveBuilder` family (`MBHBatchedMoveBuilder`, `EMRIDirectMoveBuilder`, `SOBBHChunkedMoveBuilder`, ...) | the stock move constructors; `resume_ladder_wins` (a stored rung count beats `{BRANCH}_NTEMPS`); `resolve_resumed_ladders` (a resumed MBH / EMRI / SOBBH store keeps its stored per-leaf ladders unless `{BRANCH}_LADDER_RESET_ON_RESUME=1`; before 2026-10-13 every resume re-tiled the configured ladder); `_warm_start_seed`. The default per-leaf ladder is `make_ladder(ndim, {BRANCH}_NTEMPS)` (`stock/erebor/common.py::default_source_ladder`, user ruling 2026-10-13; was 1/1.2^k). |
 | `apply_rj_flip_fraction`, `apply_inmodel_repeats` | PE-stage declarations, applied on entry and shipped to every rank (`GB_RANK_LIVE_ATTRS`). |
 
-### 2.5 Moves: `src/lisatools/globalfit/moves/`
+### 2.5 Operators: `src/lisatools/globalfit/moves/`
 
 | file | what |
 |---|---|
-| `globalfitmove.py` | `GlobalFitMove`, `Move`, `MoveBuildContext`; `GFCombineMove` (bundles a stage's moves, runs the legs via `_propose_leg`, prints `[GF_TIMING]` and `[LEG]`); the max-lnL plateau wrapper that prints `[MAXLOGL]` (noise searches, `source_search`). |
+| `globalfitmove.py` | `GlobalFitOperator`, `Operator`, `OperatorBuildContext` (old names `GlobalFitMove`, `Move`, `MoveBuildContext`); `GFCombineMove` (bundles a stage's operators, runs the legs via `_propose_leg`, prints `[GF_TIMING]` and `[LEG]`); the max-lnL plateau wrapper that prints `[MAXLOGL]` (noise searches, `source_search`). |
 | `gbspecialstretch.py` | ALL GB and VGB moves. Classes: `GBSpecialBase` (everything shared), `GBSpecialStretchMove` (`in_model*`), `VGBSpecialStretchMove` (`vgb_pe`), `GBSpecialRJPriorMove` (`rj_prior_removal`, `rj_prior*`), `GBSpecialRJFStatGridMove` (`rj_fstat_search` / `rj_fstat_pe`: owns the F-stat fit call, the per-walker valve judge and the stage-end census), `GBSpecialRJSerialSearchMCMC`, `GBSpecialRJRefitMove`, plus `_ColdBandLnL` (the valve statistic and `judge`), `_InModelGroupState` / `_InModelConvergeState` (levels 2 / 1), `GBRankSession` (the per-rank body under fan-out). The warm-start RJ move (`rj_warm_search` / `rj_warm_pe`) is built around `warmstart/proposal.py`; with `GB_WARM_SELF=1` its birth law is `warmstart/self_refit.WarmSelfMixer` (original vs self refit per propose, section 2.8; hooks `_warm_self_begin` / `_warm_self_apply` / `_warm_self_note`). |
 | `gbbands.py`, `gb_likelihood.py`, `gb_chol_cache.py` | band sorter / scheduler / sub-band buffer; the GB likelihood engine; the host-side in-model proposal factor cache (`GB_CHOL_CACHE`). |
 | `addremovemove.py` | `ResidualAddOneRemoveOneMove`: the per-leaf add/remove scheme for MBH / EMRI / SOBBH, the eigen tables (`_build_eigen_table`, `_gram_info`), the per-leaf ladders, the eigen step-scale adaptation (`_eigen_adapt_table` + the per-leaf ring buffer `_note_eigen_adapt_sample`; `{BRANCH}_EIGEN_AXIS_ADAPT`, below). |
@@ -755,7 +756,7 @@ sites in the tree are a fair proxy for importance.
 | touch the GB valve / stage end | section 4 -> `_ColdBandLnL.judge`, `_update_search_band_shutoff` -> `tests/test_gb_valve_gain.py`, `test_gb_shutoff_persist.py`, `test_valve_release_at_step_entry.py`, `test_stage_end_rules.py` -> replay on a real store copy before shipping (user rule) |
 | touch the F-stat fit | `scripts/fstat_proposal/WALKTHROUGH_fstat_proposal.md`, `FSTAT_FIT_GPU_RUNBOOK.md` -> `sampling/fstat_gridfit.py` (the fit) and `sampling/fstat_proposal.py` (the birth proposal classes, `StackedFStatProposal4D`) -> `docs/superpowers/specs/2026-09-16-parallel-fstat-fit-design.md` -> `tests/test_fstat_*.py` |
 | touch MBH / EMRI / SOBBH scoring | `docs/emri-direct-wdm.md`, `docs/sobbh-wdm-lookup.md`, `docs/superpowers/specs/2026-09-29-mbh-batched-windowed-likelihood-design.md` -> `moves/{mbhbatchedmove,emridirectmove,sobbhspecialmove}.py` -> `stock/erebor/source_runtime.py` -> `docs/eigen-info-routes.md` |
-| touch the noise moves | `moves/psdmove.py` docstrings (`PSD_BATCH`, `_batched_covariance`) -> `stock/erebor/noise.py` -> `conventions.md` "Noise moves are split" |
+| touch the noise moves | `moves/psdmove.py` docstrings (`PSD_BATCH`, `_batched_covariance`) -> `stock/erebor/noise.py` -> `conventions.md` "Noise operators are split" |
 | touch ranks / GPUs / fan-out | [`global-fit-launch.md`](global-fit-launch.md) -> `docs/superpowers/specs/2026-09-15-multirank-walker-blocks-design.md` -> `communication/ranks.py` -> [`multirank-cluster-gates.md`](multirank-cluster-gates.md) |
 | make a child run (12mo, ...) | `scripts/flagship/README.md` -> `runs.py` -> `build.py --check` -> the warm-start dry runs on a login node |
 | repair or rewind a store | section 2.10 docstrings -> `hdfbackend.py` `_validate_resume_readable` / `add_recipe` -> always on a COPY, job stopped |
