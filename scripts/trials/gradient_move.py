@@ -137,7 +137,26 @@ def variants(name, problem, quick):
     yield from (nuts(0.4), nuts(0.6), nuts(0.6, "four"))
 
 
-def case(name, quick=False, chains=64):
+def second_variants(problem, quick):
+    """After the first comparison: more without a gradient, and a matrix at the position of the chain itself."""
+    steps, slopes = (16000, 4800) if not quick else (640, 320)
+    for scale, metric in ((0.84, "sky"), (0.84, "four"), (0.6, "four"), (0.84, "all")):
+        yield (f"joint {scale} {metric} mirror", "joint",
+               dict(rows=steps // 16, thin=16, scale=scale, mirror=True, metric=metric))
+    for eps in (0.7, 1.0):
+        yield f"mala {eps} four mirror", "mala", dict(rows=slopes // 4, thin=4, eps=eps, mirror=True, metric="four")
+    yield "hmc 0.25 8 four mirror", "hmc", dict(rows=slopes // 8, eps=0.25, leaps=8, mirror=True, metric="four")
+    # as in the fit: the matrix of the chain itself, built again after 1000 steps
+    for renew in (1000, 4000):
+        yield (f"axis 1.0 fit, own position, {renew}", "axis",
+               dict(rows=2 * steps // 25, thin=25, scale=1.0, own=True, renew=renew))
+        yield (f"axis 2.4 fit mirror, own position, {renew}", "axis",
+               dict(rows=2 * steps // 25, thin=25, scale=2.4, mirror=True, own=True, renew=renew))
+        yield (f"hmc 0.4 5 fit mirror, own position, {renew}", "hmc",
+               dict(rows=3 * slopes // 5, eps=0.4, leaps=5, mirror=True, own=True, renew=renew))
+
+
+def case(name, quick=False, chains=64, second=False):
     clock = time.time()
     problem = Problem(**CASES[name])
     out = dict(case=CASES[name], chains=chains, nodes=problem.K)
@@ -163,7 +182,7 @@ def case(name, quick=False, chains=64):
     OUT.mkdir(exist_ok=True)
     np.savez_compressed(OUT / f"{name}.npz", draws=flat[:: max(1, len(flat) // 4000)], truth=middle)
     start, out["runs"] = chain[-1], {}
-    for i, (label, method, options) in enumerate(variants(name, problem, quick)):
+    for i, (label, method, options) in enumerate(second_variants(problem, quick) if second else variants(name, problem, quick)):
         begin = time.time()
         if method == "nuts":
             result = run_nuts(problem, start, 100 + i, **options)
@@ -178,7 +197,7 @@ def case(name, quick=False, chains=64):
         rate = 1e3 * np.array(s["rate"])
         print(f"{label:28s} accepted {s['accept']:.2f}; draws per 1000 evaluations: lowest {rate[:-1].min():6.2f}"
               f" median {np.median(rate[:-1]):6.2f}; {s['seconds']:.0f} s", flush=True)
-        (OUT / f"{name}.json").write_text(json.dumps(out))
+        (OUT / f"{name}{'_second' if second else ''}.json").write_text(json.dumps(out))
     print(f"done {time.time() - clock:.0f} s", flush=True)
 
 
@@ -358,13 +377,13 @@ def importance(name="f3_snr20_d360", number=30000):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("what", choices=("case", "cost", "exact", "importance"))
+    parser.add_argument("what", choices=("case", "second", "cost", "exact", "importance"))
     parser.add_argument("names", nargs="*")
     parser.add_argument("--quick", action="store_true")
     given = parser.parse_args()
-    if given.what == "case":
+    if given.what in ("case", "second"):
         for one in given.names:
-            case(one, given.quick, 16 if given.quick else 64)
+            case(one, given.quick, 16 if given.quick else 64, given.what == "second")
     elif given.what == "cost":
         cost()
     elif given.what == "exact":
