@@ -53,6 +53,10 @@ from ...utils import stagetimer
 from ...utils.env_register import default_of, read_env
 from .._oldnames import old_argument
 from ..branchview import OwnResidual
+from ..communication.fanout import WalkerFanout
+from ..communication.ranks import RankPlacement, WalkerBlockLayout, placement_here
+from ..communication.walkerslice import slice_state
+from ..state import GFState
 
 logger = logging.getLogger(__name__)
 
@@ -123,15 +127,16 @@ class OperatorBuildContext:
     shared :class:`~lisatools.analysiscontainer.AnalysisContainerArray`
     (``acs``), the priors dict, the initial state, the variant-provided
     ``stock_operators`` name lookup, the sampler shape (``ntemps`` / ``nwalkers``),
-    the multi-rank ``layout`` / ``fanout`` / ``rank`` and the head-side
-    ``state_local`` slice (all ``None`` in a single-process run).
+    and ``placement``: this rank, its walkers and its GPUs, in one process as well as on
+    several ranks. For operators that talk between the ranks themselves there are the
+    multi-rank ``layout`` / ``fanout`` / ``rank`` and the ``state_local`` slice.
 
     Built by the variant's ``setup_recipe`` (e.g. ``all_sources.setup_recipe``) and
     passed to :meth:`Recipe.setup <lisatools.globalfit.recipe.Recipe.setup>`, which
     hands it to every :meth:`Operator.setup`. ``__post_init__`` fills ``layout`` /
-    ``fanout`` / ``rank`` from ``curr`` when not given and, on a multi-rank layout,
-    slices ``state_local`` (coords / inds only, no sub-states) to this rank's
-    walker block.
+    ``fanout`` / ``rank`` from ``curr`` when not given, and ``placement`` from them. On a
+    multi-rank layout it slices ``state_local`` (coords / inds only, no sub-states) to
+    this rank's walker block.
 
     Attributes:
         recipe: The runtime :class:`~lisatools.globalfit.recipe.Recipe`.
@@ -147,11 +152,16 @@ class OperatorBuildContext:
         ntemps (int or None): Engine temperature count (the engine runs the cold
             chain only, so 1 on stock runs).
         nwalkers (int or None): Engine walker count.
-        layout: ``curr.rank_layout`` (walker-block layout) or ``None``.
-        fanout: ``curr.fanout`` (the walker fan-out) or ``None``.
+        placement (RankPlacement): Where this process is: its rank, its walkers ``w0`` to
+            ``w1``, its GPUs, and how many ranks compute
+            (:func:`~lisatools.globalfit.communication.ranks.placement_here`). Never
+            ``None``. In ``propose`` it is ``model.placement``.
+        layout (WalkerBlockLayout or None): ``curr.rank_layout``, the same for all ranks. A
+            run has one in one process, too; ``None`` without a run.
+        fanout (WalkerFanout or None): ``curr.fanout``, or ``None`` in one process.
         rank (int or None): This process's rank (``curr.rank``).
-        state_local: This rank's walker-block slice of ``state`` on a multi-rank
-            layout, else ``None``.
+        state_local (GFState or None): This rank's walker-block slice of ``state`` on a
+            multi-rank layout, else ``None``.
     """
 
     recipe: typing.Any
@@ -167,10 +177,11 @@ class OperatorBuildContext:
     # / ``curr.rank``; ``state_local`` is the head-side walker slice a
     # builder reads when it must act on this rank's block only); documented in
     # the class docstring's Attributes section
-    layout: typing.Any = None
-    fanout: typing.Any = None
+    layout: typing.Optional[WalkerBlockLayout] = None
+    fanout: typing.Optional[WalkerFanout] = None
     rank: typing.Optional[int] = None
-    state_local: typing.Any = None
+    state_local: typing.Optional[GFState] = None
+    placement: RankPlacement = None  # type: ignore[assignment]  # filled below
 
     def __post_init__(self):
         curr = self.curr
@@ -180,6 +191,10 @@ class OperatorBuildContext:
             self.fanout = getattr(curr, "fanout", None)
         if self.rank is None:
             self.rank = getattr(curr, "rank", None)
+        if self.placement is None:
+            nwalkers = self.nwalkers if self.nwalkers is not None else len(self.acs) if self.acs is not None else 0
+            self.placement = placement_here(self.layout, self.rank, nwalkers=nwalkers,
+                                            gpus=getattr(self.acs, "gpus", None))
         # The rank's OWN walker rows, filled here because the variants build
         # this ctx themselves and never pass ``state_local`` -- without it
         # WP3's block-gated builders would silently read the full state.
@@ -192,8 +207,6 @@ class OperatorBuildContext:
             and self.rank is not None
             and not self.layout.is_single()
         ):
-            from ..communication.walkerslice import slice_state  # lazy: avoids an import cycle
-
             w0, w1 = self.layout.block_of(self.rank)
             self.state_local = slice_state(self.state, w0, w1, sub_states=[])
 

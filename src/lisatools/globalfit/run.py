@@ -180,6 +180,7 @@ from .communication.ranks import (
     RankRole,
     build_layout,
     install_mpi_abort_on_error,
+    placement_here,
     prefix_stdout,
     rank_tag,
     resolve_roles,
@@ -1100,6 +1101,7 @@ class GlobalFit:
 
     Attributes:
         layout: The resolved walker-block layout.
+        placement (RankPlacement): This rank's entry, as the operators get it.
         role (RankRole): This rank's role (HEAD / COMPUTE / SAVER / SPARE).
         main_rank (int): The head's rank.
         results_rank (int): The saver's rank (the head itself below 3 ranks).
@@ -1212,6 +1214,8 @@ class GlobalFit:
             self.curr.rank_layout = layout
         self.layout = layout
         self.curr.rank = self.rank
+        self.placement = placement_here(layout, self.rank, nwalkers=self.nwalkers,
+                                        gpus=self.curr.general_info.gpus)
         self.role = layout.role_of(self.rank)
         self.main_rank = layout.head_rank
         self.results_rank = layout.saver_rank
@@ -3714,6 +3718,8 @@ class GlobalFit:
             track_moves=False,
             stopping_fn=self.recipe,
             stopping_iterations=1,
+            placement=self.placement,
+            fanout=self.fanout,
         )
         _tmp_move.temperature_control.swaps_accepted = np.zeros((self.ntemps - 1), dtype=int)
 
@@ -3756,7 +3762,8 @@ class GlobalFit:
             self.fanout.model = sampler_mix.get_model()
             self.fanout.ping()
             if not self.fanout.single:
-                self.fanout.check_operators(_served_by_every_rank(_serve_registry(self.recipe)))
+                self.fanout.registry = _serve_registry(self.recipe)
+                self.fanout.check_operators(_served_by_every_rank(self.fanout.registry))
 
         # The last thing before the first step: after it nothing may draw a random number.
         remembered = self._after_restart(state, acs)
@@ -3838,11 +3845,11 @@ class GlobalFit:
         After the shared setup: every recipe step's ``setup_run`` stamps its
         moves once against the shell engine (an ``AttributeError`` from a
         legacy step is logged and tolerated); this rank's RNG stream is
-        seeded; the model is a :data:`~lisatools.globalfit.engine.GlobalFitInfo`
+        seeded; the model is a :class:`~lisatools.globalfit.engine.GlobalFitInfo`
         of this rank's containers, the builtin ``map`` and a ``RandomState``
         seeded with that stream; the serve registry maps every ``(stage, move name)`` pair (plus
         unambiguous bare names) to its move; and the ``ComputeService`` gets
-        three builtins besides the moves: the likelihood gather, the
+        its builtins besides the moves, among them the likelihood gather, the
         residual-hash digest and the residual snapshot
         (:func:`~lisatools.globalfit.residual_snapshot.walker_residual`).
         """
@@ -3895,6 +3902,8 @@ class GlobalFit:
             provide_supplemental=True,
             track_moves=False,
             stopping_fn=None,
+            placement=self.placement,
+            fanout=self.fanout,
         )
 
         # Stamp every step's moves once (periodic / temperature_control /
@@ -3918,7 +3927,7 @@ class GlobalFit:
 
         seed = self._seed_rank_streams()
         rank_rng = np.random.RandomState(seed)
-        model = GlobalFitInfo(acs, map, rank_rng)
+        model = GlobalFitInfo(acs, map, rank_rng, placement=self.placement, fanout=self.fanout)
         self.fanout.model = model
 
         # Addressable by (stage, name) -- keyed from the STEP LIST, because a
@@ -3937,7 +3946,9 @@ class GlobalFit:
             LIKELIHOOD_OP,
             OPERATORS_OP,
             RESIDUAL_HASH_OP,
+            RUN_ON_RANKS_OP,
             ComputeService,
+            answer_run_on_ranks,
             residual_hash,
         )
         from .residual_snapshot import RESIDUAL_SNAPSHOT_OP, walker_residual
@@ -3961,6 +3972,8 @@ class GlobalFit:
                     model.analysis_container_arr
                 ),
                 OPERATORS_OP: lambda payload, clock, model: _served_by_every_rank(registry),
+                # answers run_on_ranks: work that an operator on the head shares out
+                RUN_ON_RANKS_OP: lambda payload, clock, model: answer_run_on_ranks(registry, payload, model),
                 # answers residual_snapshot.take_snapshot: a block's lead
                 # returns its walkers' residuals (GF_RESIDUAL_SNAPSHOT_EVERY)
                 RESIDUAL_SNAPSHOT_OP: lambda payload, clock, model: walker_residual(
@@ -4251,7 +4264,7 @@ class GlobalFit:
 
         Yields:
             tuple: ``(model, state)`` -- the engine's
-            :data:`~lisatools.globalfit.engine.GlobalFitInfo` and the
+            :class:`~lisatools.globalfit.engine.GlobalFitInfo` and the
             :class:`~lisatools.globalfit.state.GFState` after the iteration.
 
         Raises:

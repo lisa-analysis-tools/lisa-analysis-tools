@@ -2978,6 +2978,21 @@ class AnalysisContainerArray:
     def flatten(self):
         return self.acs.flatten()
     
+    def device_of(self, w: int) -> Optional[int]:
+        """Return the GPU that holds container ``w``, or ``None`` on the CPU.
+
+        In a global fit container ``w`` is walker ``w`` of this process.
+
+        Example:
+            .. code-block:: python
+
+                from lisatools.utils.device import device_context
+
+                with device_context(aca.xp, aca.device_of(w)):
+                    table = aca.xp.zeros(1000)      # next to the residual of walker w
+        """
+        return None if self.gpus is None else int(self.gpu_map[w])
+
     def synchronize(self):
         """Block until every configured GPU has finished its queued work (no-op on CPU)."""
         if self.gpus is not None:

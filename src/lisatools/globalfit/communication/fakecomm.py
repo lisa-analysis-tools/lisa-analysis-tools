@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import pickle
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -355,7 +356,9 @@ class FakeWorld:
 
         Re-raises the first NON-abort failure (the root cause) as a
         ``RuntimeError`` carrying the remote traceback text, after aborting
-        the world so no other thread stays blocked.
+        the world so no other thread stays blocked. The prefix that a rank puts
+        before its output (``ranks.prefix_stdout``) is for a process of its own,
+        and is taken away at the end.
 
         Args:
             fn (Callable[[int, FakeComm], object]): The per-rank body.
@@ -374,7 +377,7 @@ class FakeWorld:
                 none failed.
         """
         ranks = list(range(self.size)) if ranks is None else list(ranks)
-        results, errors = {}, {}
+        results, errors, stdout = {}, {}, sys.stdout
 
         def _target(r):
             try:
@@ -393,6 +396,7 @@ class FakeWorld:
         deadline = time.time() + (self.timeout if timeout is None else float(timeout))
         for t in threads:
             t.join(max(0.0, deadline - time.time()))
+        sys.stdout = stdout
         alive = [t.name for t in threads if t.is_alive()]
         if alive and not errors:
             self.abort(1, -1)
