@@ -229,6 +229,6 @@ git push origin 2.0.0b1+group.1
 Do not make a private copy of lisatools. It cannot send pull requests, and it drifts away.
 
 Put private work into a package of its own that *uses* lisatools. New sources, samplers and settings
-plug in without a change to the library: see [Add a source](add_a_source.md) and
-[Three ways in](three_ways_in.md). If something cannot be done from outside, the missing hook is a
+plug in without a change to the library: see [Add a source](add_a_source.md),
+[Three ways in](three_ways_in.md) and [A ready-made fit of your own](configure_a_run.md#a-ready-made-fit-of-your-own). If something cannot be done from outside, the missing hook is a
 good first pull request.

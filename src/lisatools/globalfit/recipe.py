@@ -1026,7 +1026,8 @@ class Recipe(OldMethodNames):
                 sources that the operator has had before. Default ``False``.
             on: For a function or a class of your own, under several MPI ranks. ``"every_rank"``
                 (default): it is called on every rank, for the walkers of this rank. ``"head"``: on
-                the first rank only, for an operator that looks at the fit and changes nothing.
+                the first rank only, for an operator that looks at the fit and changes nothing. It can share
+                out work of its own with ``model.run_on_ranks``.
 
         Returns:
             Operator: The declarative operator as stored in the stage.

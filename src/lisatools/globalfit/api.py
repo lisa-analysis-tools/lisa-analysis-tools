@@ -20,7 +20,8 @@ to survive a restart. This module writes that down:
 and a noise model of its own. All branches have the same walkers, and walker ``w`` of one branch
 belongs to walker ``w`` of every other. So every array has an axis for the walkers, also when there
 is one. One walker is allowed. Under several MPI ranks an operator is handed the walkers of its rank
-alone, so their number is read from the state and never assumed.
+alone, so their number is read from the state and never assumed. ``model.placement`` says which ones they
+are: walker ``w`` of the arrays below is walker ``model.placement.w0 + w`` of the fit.
 
 ========================================  ===================================================
 Array                                     Shape
@@ -72,7 +73,7 @@ residual of its walkers                        yes     so that it matches the st
                                                        ``residual=``, as it likes
 noise of its walkers                           yes     so that it matches the state again
 ``model.random``                               yes     by drawing from it
-``model.own_sources``                          yes     no
+``model.own_sources``, ``model.placement``     yes     no
 the other sources and their sub-states         yes     no
 the prior, the data, the settings of the run   yes     no
 =============================================  ======  ======================================
@@ -89,7 +90,8 @@ source. A plug-in does the same:
    of full size for each source and walker is fine for one or two sources on a small grid.
 2. A source with a narrow band returns a signal on a narrow band.
 3. What does not depend on the walker (the data, a table on the grid) is stored once.
-4. Large objects are built in ``setup``, on the device of the containers, and not in ``propose``.
+4. Large objects are built in ``setup``, on the device of the containers, and not in ``propose``. Walker ``w``
+   is on ``model.analysis_container_arr.device_of(w)``.
 
 Example:
     The same declaration goes into the fit and into the checks::
@@ -107,6 +109,9 @@ import typing
 import numpy as np
 
 from ..domains import DomainBase
+
+if typing.TYPE_CHECKING:
+    from .communication.ranks import RankPlacement
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -297,7 +302,9 @@ class OperatorEntry(typing.Protocol):
     def setup(self, ctx: typing.Any) -> typing.Optional[RuntimeOperator]:
         """Build the runtime operator, once, when the run is prepared; ``None`` means the entry itself.
 
-        ``ctx`` is a :class:`~lisatools.globalfit.OperatorBuildContext`. Heavy work belongs here.
+        ``ctx`` is a :class:`~lisatools.globalfit.OperatorBuildContext`, with the containers (``ctx.acs``), the
+        priors, the state at the start and ``ctx.placement``, which is :attr:`Model.placement`. Heavy work
+        belongs here.
         """
 
 
@@ -320,6 +327,9 @@ class Containers(typing.Protocol):
 
     def likelihood(self, *, complex: bool) -> np.ndarray:
         """Log-likelihood of every residual, shape ``(nwalkers,)``; on a GPU an array there."""
+
+    def device_of(self, w: int) -> typing.Optional[int]:
+        """The GPU on which walker ``w`` is, ``None`` on the CPU."""
 
     def add_signal_to_residual(
         self, templates: typing.Sequence[Template], data_index: typing.Any = None
@@ -348,6 +358,17 @@ class Model(typing.Protocol):
     def own_sources(self) -> typing.Mapping[str, np.ndarray]:
         """``{branch: boolean array (nwalkers, nleaves_max)}``: the sources that are back in the residual during
         this step, as they were when it began. Empty with the full residual, the default."""
+
+    @property
+    def placement(self) -> "RankPlacement":
+        """Where this process is: ``rank``, its walkers ``w0`` to ``w1`` (not included), its GPUs ``devices`` (empty
+        on the CPU), and ``n_compute``, how many ranks compute. In one process: rank 0, all walkers, 1."""
+
+    def run_on_ranks(
+        self, fn: typing.Callable[[typing.Any, "Model"], typing.Any], payload_per_rank: typing.Sequence
+    ) -> list:
+        """Call ``fn(payload, model)`` on every rank, for an operator that was added with ``on="head"``. ``fn`` is a
+        method of the operator. See :func:`~lisatools.globalfit.communication.fanout.run_on_ranks`."""
 
 
 @typing.runtime_checkable

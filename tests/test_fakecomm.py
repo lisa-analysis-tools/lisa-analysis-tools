@@ -1,10 +1,12 @@
 """The in-process fake communicator behaves like the mpi4py subset the global fit uses."""
 
+import sys
 import unittest
 
 import numpy as np
 
 from lisatools.globalfit.communication.fakecomm import FakeAbort, FakeWorld
+from lisatools.globalfit.communication.ranks import prefix_stdout
 
 
 class FakeCommTest(unittest.TestCase):
@@ -100,6 +102,11 @@ class FakeCommTest(unittest.TestCase):
             world.run(fn)
         self.assertIn("Abort", str(cm.exception))
         self.assertEqual(world.aborted, (3, 1))
+
+    def test_the_prefix_of_the_output_ends_with_the_ranks(self):
+        before = sys.stdout
+        self.assertEqual(FakeWorld(2).run(lambda rank, comm: prefix_stdout("r1") is not before), {0: True, 1: True})
+        self.assertIs(sys.stdout, before)
 
 
 if __name__ == "__main__":

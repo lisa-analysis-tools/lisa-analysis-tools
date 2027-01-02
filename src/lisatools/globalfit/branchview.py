@@ -845,6 +845,16 @@ def _with_own_sources(model, sources):
     return model
 
 
+def residuals_differ(containers, residuals) -> bool:
+    """Whether the residuals are others than ``residuals``, a snapshot, by more than rounding errors."""
+    xp, gpus = containers.xp, containers.gpus
+    for i, (now, before) in enumerate(zip(containers.linear_data_arr, residuals)):
+        with device_context(xp, None if gpus is None else int(gpus[i])):
+            if now.size and not bool(xp.abs(now - before).max() <= 1e-9 * xp.abs(before).max()):
+                return True
+    return False
+
+
 def allowed_difference():
     """How much a residual may differ from the parameters (``GF_RESIDUAL_CHECK``), ``None`` for no check.
 

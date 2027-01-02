@@ -238,6 +238,9 @@ The view, `residual=`, `model.own_sources` and everything else on this page work
 - **A function that only looks,** to print or to plot something, can run once instead:
   `fit.add_operator(look, on="head")`. It runs on rank 0 and sees the parameters of all walkers, and the residuals of
   the walkers of rank 0. If it changes a parameter or a residual, the run stops, because the other ranks would not know.
+  It can [share out work of its own](ranks_and_gpus.md#share-out-work-from-the-first-rank), such as a large table.
+- **Where it runs,** if you need to know, is in `model.placement`: the rank, its walkers and its GPUs. See
+  [Ranks and GPUs in an operator](ranks_and_gpus.md).
 - **The temperatures** of a branch that has them (`state.sub_states`) travel too, except those of galactic binaries, which
   are large. An operator of theirs says `branch="gb"`.
 - **Ranks that share a walker** (`ranks_per_block`) cannot run functions, and say so.

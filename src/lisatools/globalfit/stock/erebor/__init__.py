@@ -18,6 +18,10 @@ while ``erebor.<name>(**overrides)`` clones the module-level default
 instance built at import (its env-resolved values were read at import, and
 any session edit made to ``erebor.<name>`` itself is inherited).
 
+An installed package can add a fit of its own to this list, by an entry point of the group
+``lisatools.stock`` (:class:`~lisatools.globalfit.stock.base.StockRegistry`). Such a fit is
+reached with ``get_stock`` only.
+
 Registered variants (``option_name``; each in ``variants/``): ``blank``
 (zero-branch canvas for the simple API), ``gb_no_fg`` (GB-only, fixed PSD),
 ``vgb`` (verification binaries), ``all_sources`` (THE production variant:
@@ -153,8 +157,9 @@ for _cls in (
 ):
     _registry.register(_cls)
 
-#: Names of the registered stock options (mirrors the sensitivity.py idiom).
-__stock_globalfit_options__ = _registry.names()
+#: Names of the stock options of lisatools (mirrors the sensitivity.py idiom). Those of other packages are in
+#: :func:`get_stock_options`: they are imported when somebody asks, and not here.
+__stock_globalfit_options__ = sorted(_registry._classes)
 
 # Module-level callable default instances: lightweight, so the defaults live
 # in memory. ``erebor.gb_no_fg(**overrides)`` CLONES the defaults into a
@@ -189,5 +194,5 @@ def __getattr__(name):
     # attributes (gb_no_fg, ...) are real module globals set above.
     raise AttributeError(
         f"module {__name__!r} has no attribute {name!r}. "
-        f"Stock options: {_registry.names()}."
+        f"Stock options: {__stock_globalfit_options__}."
     )

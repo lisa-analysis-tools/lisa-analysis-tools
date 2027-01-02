@@ -24,9 +24,8 @@ from types import SimpleNamespace
 import numpy as np
 from eryn.moves import Move as ErynMove
 
-from ...utils.device import device_context
 from ...utils.utility import asnumpy
-from ..branchview import OwnResidual, check_residual_option
+from ..branchview import OwnResidual, check_residual_option, residuals_differ
 from ..state import GBState
 from .globalfitmove import GlobalFitOperator, Operator, OperatorBuildContext
 from .walkerfanout import WalkerFanoutMixin
@@ -53,16 +52,6 @@ def _cold(state, name):
     """The sources of a branch in the cold chain: ``(inds, parameters of those in use)``."""
     branch = state.branches[name]
     return branch.inds, branch.coords[branch.inds]
-
-
-def _differ(containers, residuals) -> bool:
-    """Whether the residuals are others than ``residuals``, by more than rounding errors."""
-    xp, gpus = containers.xp, containers.gpus
-    for i, (now, before) in enumerate(zip(containers.linear_data_arr, residuals)):
-        with device_context(xp, None if gpus is None else int(gpus[i])):
-            if now.size and not bool(xp.abs(now - before).max() <= 1e-9 * xp.abs(before).max()):
-                return True
-    return False
 
 
 class FunctionOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove):
@@ -183,7 +172,9 @@ class FunctionOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove)
             template per walker and call. Default ``True``.
         on (str): ``"every_rank"`` (default), or ``"head"`` for a function that only looks at the fit. Then it runs
             once, on the first rank. It sees the parameters of all walkers and the residuals of the walkers of this rank,
-            and must not change either. Without several ranks this makes no difference.
+            and must not change either. It can share out work of its own with all ranks:
+            :func:`model.run_on_ranks <lisatools.globalfit.communication.fanout.run_on_ranks>`. Without several ranks
+            ``on`` makes no difference.
         **move_kwargs: Forwarded to :class:`eryn.moves.Move` (e.g.
             ``periodic``, ``temperature_control``).
 
@@ -212,7 +203,8 @@ class FunctionOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove)
         Under several compute ranks ``fn`` is called on every rank. ``model`` and ``state`` are about the walkers of this
         rank and no others, and the head merges what comes back
         (:class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`). Every rank has to add the same function
-        under the same name before ``fit.run()``: nothing sends it. ``model.random`` is another stream on every rank.
+        under the same name before ``fit.run()``: nothing sends it. ``model.random`` is another stream on every rank, and
+        ``model.placement`` says which rank this is, with which walkers and GPUs.
         All parameters travel, and the sub-states with the temperatures, except those of galactic binaries: these
         only for an operator whose ``branch`` they are. Ranks that share a walker are refused.
 
@@ -386,7 +378,7 @@ class FunctionOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove)
                    if not all(np.array_equal(a, b) for a, b in zip(old, _cold(new_state, name)))]
         what = [f"the parameters of {', '.join(map(repr, changed))}"] if changed else []
         if residuals is not None:
-            if _differ(containers, residuals):
+            if residuals_differ(containers, residuals):
                 what.append("a residual")
             containers.restore_linear_data_arr(residuals)  # log_like of a view leaves rounding errors
         if what:
