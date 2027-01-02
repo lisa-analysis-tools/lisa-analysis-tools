@@ -60,7 +60,7 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
           # names that install.sh checks out
-          for x in "GPUBackendTools beta-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU jax-backends dev"; do
+          for x in "GPUBackendTools beta-2 spline" "Eryn batch-2 dev" "BBHx jax-backends dev" "GBGPU jax-backends dev"; do
             set -- $x
             git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
             git -C "$1" checkout -q -B "$3"
@@ -90,13 +90,17 @@ jobs:
         run: |
           cd GBGPU
           python -W ignore -m pytest -q -rfEs tests/test_jax_backend.py tests/test_phase_max_fused.py
+      - name: Tests of BBHx
+        if: always()
+        run: |
+          cd BBHx
+          python -W ignore -m pytest -q -rfEs tests/test_jax_backend.py
       - name: Times after
         if: always()
         run: python -W ignore LISAanalysistools/trial/time_after.py
-      - name: Times and agreement before
+      - name: Keep the results
         if: always()
-        run: |
-          git -C LISAanalysistools checkout -q 985285a0 -- src/lisatools
-          rm -f LISAanalysistools/src/lisatools/jax/wdm/{chunked_het,computation_group,fast_inner_heterodyne}.py LISAanalysistools/src/lisatools/jax/response/tdi_on_the_fly.py
-          git -C GBGPU checkout -q 9d7c60cb -- src/gbgpu
-          timeout 2400 python -W ignore LISAanalysistools/trial/time_before.py
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: report
