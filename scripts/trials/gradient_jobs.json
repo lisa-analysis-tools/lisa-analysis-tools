@@ -1,18 +1,6 @@
 [
-  {"name": "cost", "lines": "cost"},
-  {"name": "exact", "lines": "exact; importance f3_snr20_d360; importance f3_snr60_d360"},
-  {"name": "own", "lines": "own f1_snr20_d360; own f3_snr20_d360; own f3_snr60_d360"},
-  {"name": "quarter-1", "lines": "case f1_snr8_d90 f3_snr8_d90; case f8_snr8_d90 f1_snr20_d90"},
-  {"name": "quarter-2", "lines": "case f3_snr20_d90 f8_snr20_d90; case f1_snr60_d90 f3_snr60_d90 f8_snr60_d90"},
-  {"name": "year-1", "lines": "case f1_snr8_d360; case f1_snr20_d360"},
-  {"name": "year-2", "lines": "case f1_snr60_d360; case f3_snr8_d360"},
-  {"name": "year-3", "lines": "case f3_snr20_d360; case f3_snr60_d360"},
-  {"name": "year-4", "lines": "case f8_snr8_d360; case f8_snr20_d360"},
-  {"name": "year-5", "lines": "case f8_snr60_d360; case face_on"},
-  {"name": "year-6", "lines": "case face_on_loud; case with_noise"},
-  {"name": "year-7", "lines": "case pair; case hot"},
-  {"name": "ladder-1", "lines": "ladder f1_snr8_d90 f3_snr8_d90 f8_snr8_d90; ladder f1_snr20_d90 f3_snr20_d90 f8_snr20_d90"},
-  {"name": "ladder-2", "lines": "ladder f1_snr8_d360; ladder f1_snr20_d360"},
-  {"name": "ladder-3", "lines": "ladder f3_snr8_d360; ladder f3_snr20_d360"},
-  {"name": "ladder-4", "lines": "ladder f8_snr8_d360; ladder f8_snr20_d360"}
+  {"name": "joint-1", "lines": "joint f1_snr8_d90 f3_snr8_d90 f8_snr8_d90 f1_snr20_d90; joint f3_snr20_d90 f8_snr20_d90 f1_snr60_d90 f3_snr60_d90 f8_snr60_d90"},
+  {"name": "joint-2", "lines": "joint f1_snr8_d360 f1_snr20_d360; joint f3_snr8_d360 f3_snr20_d360"},
+  {"name": "joint-3", "lines": "joint f8_snr8_d360 f8_snr20_d360; joint f1_snr60_d360 f3_snr60_d360"},
+  {"name": "joint-4", "lines": "joint f8_snr60_d360; joint face_on hot"}
 ]

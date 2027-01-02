@@ -3,6 +3,7 @@
 ``python gradient_move.py WHAT NAMES`` with WHAT one of
 
 * ``case``: the samplers of ``gradient_samplers`` on one posterior of ``gradient_problem``;
+* ``joint``: the joint step that the fit has already, against its usual one;
 * ``ladder``: the best of them with a ladder of temperatures around each;
 * ``own``: the matrix at the position of the chain itself, as in the fit: how large is the error?
 * ``cost``: what each evaluation costs;
@@ -145,6 +146,25 @@ def case(name, quick, chains):
         line(label, s, time.time() - begin)
         save(name, out)
     print(f"done {time.time() - clock:.0f} s", flush=True)
+
+
+def joint_step(name, quick, chains):
+    """The joint step that the fit has already (``GB_INMODEL_OBSERVABLE_EIGEN=full``) against its usual one."""
+    problem = Problem(**CASES[name])
+    known = reference(problem, 1, chains, 600 if not quick else 60)
+    out = dict(case=CASES[name], runs={})
+    steps = 24000 if not quick else 640
+    for i, (label, method, options) in enumerate((
+            ("axis 1.0 fit", "axis", dict(scale=1.0)),
+            ("joint 1.0 fit", "joint", dict(scale=1.0)),
+            ("joint 0.84 fit", "joint", dict(scale=0.84)),
+            ("joint 0.6 fit", "joint", dict(scale=0.6)),
+            ("joint 0.84 fit bounce", "joint", dict(scale=0.84, bounce=True)))):
+        begin = time.time()
+        result = run(problem, method, known["last"][0], 400 + i, steps // 16, thin=16, **options)
+        out["runs"][label] = s = compared(problem, result, known)
+        line(f"{name} {label}", s, time.time() - begin)
+        save(f"{name}_joint", out)
 
 
 def with_ladder(name, quick, chains):
@@ -352,7 +372,7 @@ def importance(name, number=30000, parts=1000):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("what", choices=("case", "ladder", "own", "cost", "exact", "importance"))
+    parser.add_argument("what", choices=("case", "joint", "ladder", "own", "cost", "exact", "importance"))
     parser.add_argument("names", nargs="*")
     parser.add_argument("--quick", action="store_true")
     given = parser.parse_args()
@@ -365,4 +385,4 @@ if __name__ == "__main__":
         if given.what == "importance":
             importance(one)
         else:
-            dict(case=case, ladder=with_ladder, own=own_position)[given.what](one, given.quick, number)
+            dict(case=case, joint=joint_step, ladder=with_ladder, own=own_position)[given.what](one, given.quick, number)
