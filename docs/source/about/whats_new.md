@@ -38,9 +38,9 @@ A *global fit* measures all sources and the noise together, because the signals 
 - **Your own sampler.** See [Three ways in](../howto/three_ways_in.md), and
   [Check your plug-in](../howto/check_your_plugin.md) for tests of it that run on a laptop.
 - **The output in one call.** `lisatools.open_store("my_run.h5")` gives the samples as tables with
-  named columns.
+  named columns. `run.convergence()` says whether the walkers agree, and `run.to_arviz()` hands them to ArviZ.
 - **From a laptop to a cluster.** `fit.sample()` runs in one process, `fit.run()` on several GPUs with
-  MPI. See [Memory and scaling](../concepts/memory.md).
+  MPI. Before that, `fit.check()` says in minutes whether the run will go well, and how long it takes. See [Memory and scaling](../concepts/memory.md).
 
 ## Results to check from 1.2
 

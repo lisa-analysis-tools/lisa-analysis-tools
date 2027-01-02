@@ -77,7 +77,8 @@ jobs:
       - name: Install what only the tests need
         # domania: an independent wavelet transform, for test_wdm_domania_crosscheck
         # enchilada: the same blocks have to give the same chain, for test_single_walker_fit
-        run: python -m pip install mpi4py pytest domania "enchilada>=0.4,<0.5"
+        # arviz, which brings xarray: for test_store_arviz and test_page_read_a_store
+        run: python -m pip install mpi4py pytest domania "enchilada>=0.4,<0.5" "arviz>=1"
       - name: The example blocks of enchilada, from its source package
         # they are not in the wheel; test_single_walker_fit and test_external_block run them
         run: |

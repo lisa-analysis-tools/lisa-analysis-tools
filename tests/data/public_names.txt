@@ -238,6 +238,14 @@
     SignalGen
     State
     Template
+[experimental] lisatools.globalfit.compare
+    Comparison
+    Convergence
+    compare_walkers
+    convergence
+    effective_draws
+    independent_draws
+    r_hat
 [experimental] lisatools.globalfit.hdfbackend
     EMRIHDFBackend
     ExternalBlockHDFBackend
@@ -265,6 +273,11 @@
     noise_sgwb_lite
     vgb
     vgb_lite
+[experimental] lisatools.globalfit.store
+    Branch
+    NotInStore
+    Store
+    open_store
 [experimental] lisatools.testing
     ContractError
     Finding

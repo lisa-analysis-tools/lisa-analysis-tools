@@ -49,7 +49,7 @@ class LightImportTest(unittest.TestCase):
             others, environ = set(sys.modules), dict(os.environ)
             import lisatools
             check("jax", "matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn", "cudakima",
-                  "mojito", "corner", "pandas", "astropy", "requests")
+                  "mojito", "corner", "pandas", "astropy", "requests", "xarray", "arviz")
             for name in ("jax", "matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn"):
                 assert name not in sys.modules or name in others, name
             assert dict(os.environ) == environ
@@ -57,7 +57,7 @@ class LightImportTest(unittest.TestCase):
             assert "open_store" in dir(lisatools)
             lisatools.open_store
             assert "lisatools.globalfit.store" in sys.modules
-            check("jax", "few", "bbhx", "gbgpu", "mpi4py", "cudakima", "mojito", "astropy")
+            check("jax", "few", "bbhx", "gbgpu", "mpi4py", "cudakima", "mojito", "astropy", "xarray", "arviz")
         """)
 
     def test_the_library_modules(self):

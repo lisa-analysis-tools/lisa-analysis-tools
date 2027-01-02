@@ -315,14 +315,75 @@ version that did not record its data.
 
 ## 8. Do the walkers agree?
 
-Two sets of walkers should describe the same sky:
+All walkers should describe the same sky. This puts them into one table:
+
+```python
+found = run.convergence()
+print(found)
+found.table[found.table.verdict != "same"]                 # everything is a pandas table
+```
+
+```text
+practice/small_testing.h5, walkers 0, 1, 2, 3, iterations 150 to 299
+
+These walkers belong to one run. They started alike and share proposals, so they are not
+independent: agreement proves little, a difference is a clear sign.
+
+  branch source parameter    mean_0    mean_1    mean_2    mean_3 width_0 width_1 width_2 width_3  rhat ess draws  verdict  walker  shift
+                 log_like  36767.89  36767.82  36767.93  36767.92     1.3     1.4     1.3     1.4 1.029 194    48     same       1 -0.067
+     psd      0 logSoms_d   -24.924 -24.92717  -24.9294 -24.91931   0.037   0.036   0.037   0.036 1.002 213    53     same       3   0.21
+     psd      0   logSa_a -33.42815 -33.42353 -33.45937 -33.43951     0.2    0.22    0.25    0.18 1.001 168    42     same       2  -0.14
+  galfor      0 log10_amp -44.16966 -44.11365 -44.50135 -44.04605     1.8     1.8     1.8     1.9 1.018 324    81     same       2  -0.22
+  ...
+    line      0 log10_amp -21.50829 -21.50314 -21.50476 -21.50623  0.0063  0.0072  0.0084  0.0084 1.108  30     7 too slow       0  -0.47
+    line      0     f_mhz  3.999991  4.000021   4.00005  3.999987 0.00027 0.00025 0.00024 0.00024 1.048 100    25     same       2    0.2
+
+Too slow to tell, below 10 independent draws per walker: line 0
+```
+
+So these 150 iterations are enough for the noise, and too few for the amplitude of the source.
+
+On the command line, it is `lisatools_store practice/small_testing.h5 --convergence`. By default it takes the
+second half of the last stage; `run.convergence(discard=100)` takes more. There is one row for the
+log-likelihood, and one for every parameter of every source:
+
+- **`mean_0`, `width_0`**, and so on: the mean and the standard deviation of each walker.
+- **`rhat`**: how far the walkers are from each other, compared with how much each one moves. It is 1 if
+  nothing tells them apart. This is the version of
+  [Vehtari et al. (2021)](https://doi.org/10.1214/20-BA1221), which ArviZ has too.
+- **`draws`**: how many independent samples one walker has, looked at by itself. **`ess`** is the number for
+  all walkers together. It stays small if they sit in different places, however long the fit runs.
+- **`walker`, `shift`**: the walker that is farthest from the others, and its distance from their mean in
+  posterior widths. R-hat works with ranks, so it does not tell three widths from a hundred. This does.
+- **`verdict`**: `same`, `differs`, `stuck` (a walker never moved), or `too slow`. The last one means that
+  a walker has fewer than ten independent samples, and none is so far away that this is enough. Then nobody
+  can say whether the walkers agree, whatever `rhat` is: run the fit longer.
+
+With few samples, chance alone moves the walkers apart. So `same` means "no more apart than by chance". With four
+walkers, an R-hat counts as large above 1.64 for ten independent samples, above 1.05 for a hundred, and never
+below 1.01. For numbers that you publish, the usual rule is stricter: an R-hat below 1.01 and an `ess` above 400.
+
+**Galactic binaries are left out.** They come and go, so a slot holds different binaries at different
+iterations, and its R-hat would mean nothing. The table has their number instead, as one more row.
+
+**What this cannot tell you.** R-hat finds walkers that disagree. It does not prove that they are right:
+
+- *Four walkers are few.* If a second solution has a tenth of the probability, all four have probably missed
+  it, and R-hat is 1.
+- *Walkers that agree may all be wrong.* Say that the search has missed a binary. Then its power goes into
+  the foreground, in all four walkers. They agree about a foreground that is too loud, and nothing in this
+  table shows it.
+- *The walkers of one fit are not independent.* They start alike and share proposals. Two fits with different
+  random seeds are a much better check.
+
+### Two sets of walkers, or two fits
 
 ```python
 from lisatools.globalfit.compare import compare_walkers
 
-found = compare_walkers(run, [0, 1], walkers_b=[2, 3])
-print(found)
-found.parameters[found.parameters.verdict != "same"]        # everything is a pandas table
+pair = compare_walkers(run, [0, 1], walkers_b=[2, 3])
+print(pair)
+pair.parameters[pair.parameters.verdict != "same"]
 ```
 
 or `lisatools_store practice/small_testing.h5 --compare 0,1 2,3` on the command line. For two fits:
@@ -349,6 +410,48 @@ run["line"].to_csv("line.csv", discard=100, basis="physical")
 files = run.to_csv("tables", discard=100, thin=10)     # one table per branch, and the likelihoods
 print(files)
 ```
+
+### xarray and ArviZ
+
+Many people look at samples with [xarray](https://xarray.dev), which gives every axis a name, and with
+[ArviZ](https://python.arviz.org), which has the usual checks and figures. Both are in one extra:
+
+```bash
+pip install "lisaanalysistools[globalfit,arviz]"
+```
+
+A branch becomes a dataset with one variable per parameter. Its axes are the walker, the iteration and the
+slot (`leaf`), and an empty slot is NaN. The arguments are those of `samples`:
+
+```python
+dataset = run["psd"].to_xarray(discard=100, basis="physical")
+print(dataset.Soms_d.sel(leaf=0).mean("iteration").values, dataset.Soms_d.units)
+```
+
+`run.to_xarray()` puts all branches into one dataset, with the branch in front of the name (`psd_Soms_d`),
+and adds `log_like`, `log_prior` and `n_sources`. It has a number for every slot, full or not. For a large
+`gb` that can be more than your memory, so name the branches that you want: `run.to_xarray(["mbh", "psd"])`.
+
+For ArviZ, which calls a walker a *chain* and an iteration a *draw*:
+
+```python
+import arviz as az
+
+samples = run.to_arviz(discard=100)
+print(az.summary(samples))
+print(az.rhat(samples)["line_f_mhz"].values, az.ess(samples)["line_f_mhz"].values)
+az.plot_trace(samples, var_names=["line_f_mhz"])
+```
+
+- This needs ArviZ 1 or newer, where the result is a `DataTree` of xarray. Older versions had a class of
+  their own, `InferenceData`.
+- The parameters are in the group `posterior`. The group `sample_stats` has `lp`, the log-likelihood plus
+  the log-prior, and the number of sources.
+- `gb` is left out, with a warning, because R-hat and the like mean nothing for its slots.
+  `run.to_arviz(["gb"])` gives it all the same.
+- ArviZ does not know which parameters are angles. Name them, as in
+  `az.summary(samples, circ_var_names=["mbh_alpha"])`, or a posterior across 0 looks like two.
+  `run.convergence()` knows them.
 
 ## While the fit is running
 

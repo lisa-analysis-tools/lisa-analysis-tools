@@ -105,7 +105,8 @@ Reading a store
 +++++++++++++++++++++++
 
 ``lisatools.open_store`` for everybody who wants to look at the output of a fit. The page
-:doc:`../howto/read_a_store` shows how it is used.
+:doc:`../howto/read_a_store` shows how it is used. ``to_xarray`` and ``to_arviz`` need the extra
+``arviz``.
 
 .. automodule:: lisatools.globalfit.store
     :members:
@@ -117,8 +118,12 @@ Reading a store
 Comparing walkers
 +++++++++++++++++++++++
 
+Do the walkers agree? ``run.convergence()`` for all of them in one table, and
+:func:`~lisatools.globalfit.compare.compare_walkers` for two sets or two runs.
+
 .. automodule:: lisatools.globalfit.compare
     :members:
+    :ignore-module-all:
 
 Data in — preprocessing
 +++++++++++++++++++++++++++

@@ -83,6 +83,8 @@ independent.
 
 "Nearly", because some proposals look at the other walkers to find out how far to step. So walkers that
 agree are a weaker proof than two runs with different random seeds.
+And walkers that agree can all be wrong in the same way. If none of them has found a certain binary, its power
+goes into the foreground of every one, and they agree about a foreground that is too loud.
 [Do the walkers agree?](../howto/read_a_store.md#8-do-the-walkers-agree) shows how to compare them.
 
 ## What the hot copies are for

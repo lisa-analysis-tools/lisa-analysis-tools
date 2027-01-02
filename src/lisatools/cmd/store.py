@@ -7,6 +7,7 @@ Wired as ``lisatools_store = lisatools.cmd.store:main`` in ``pyproject.toml``.
     lisatools_store run_testing.h5                             # overview
     lisatools_store run_testing.h5 --show sessions/000/settings
     lisatools_store run_testing.h5 --share public.h5           # a copy without paths and environment
+    lisatools_store run_testing.h5 --convergence               # R-hat of every parameter
     lisatools_store run_testing.h5 --compare 0,1 2,3           # do these walkers agree with those?
     lisatools_store run_testing.h5 --compare-with other_testing.h5
 """
@@ -32,8 +33,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "of the other store")
     parser.add_argument("--compare-with", metavar="STORE", help="compare with a second store: all "
                         "walkers with all, unless --compare names them")
-    parser.add_argument("--discard", type=int, metavar="N", help="for a comparison: leave out the "
-                        "first N iterations (default: compare the second half of the last stage)")
+    parser.add_argument("--convergence", action="store_true", help="print R-hat and the number of "
+                        "independent draws of every parameter")
+    parser.add_argument("--discard", type=int, metavar="N", help="for --convergence and a comparison: leave "
+                        "out the first N iterations (default: take the second half of the last stage)")
     options = parser.parse_args(argv)
 
     from lisatools.globalfit.run_record import copy_for_sharing
@@ -52,6 +55,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                                   discard=options.discard))
             return 0
         run = open_store(options.store)
+        if options.convergence:
+            print(run.convergence(discard=options.discard))
+            return 0
         if options.show:
             print(_text(run.record(options.show)))
             return 0

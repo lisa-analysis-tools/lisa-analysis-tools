@@ -1,4 +1,4 @@
-"""Two sets of walkers: what the comparison must report, and what it must not."""
+"""Walkers of a fit, all together or in two sets: what the comparison must report, and what it must not."""
 
 import contextlib
 import io
@@ -14,7 +14,14 @@ import numpy as np
 from lisatools.cmd.store import main
 from lisatools.globalfit import compare
 from lisatools.globalfit import store as store_module
-from lisatools.globalfit.compare import compare_walkers, independent_draws
+from lisatools.globalfit.compare import (
+    compare_walkers,
+    convergence,
+    effective_draws,
+    independent_draws,
+    r_hat,
+)
+from lisatools.globalfit.store import open_store
 from tests import _stores
 
 NAMES = ["gb", "mbh", "emri", "sobbh", "vgb", "psd", "galfor"]
@@ -345,6 +352,178 @@ class CompareTest(unittest.TestCase):
             main([self.path, "--compare", "0;1", "2"])
 
 
+class ConvergenceTest(unittest.TestCase):
+    """All walkers of one store in one table."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.path = os.path.join(self.folder, "fit_testing.h5")
+
+    def find(self, chains, *args, **options):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        return open_store(chains.store(self.path)).convergence(*args, **options)
+
+    def test_walkers_that_agree(self):
+        found = self.find(Chains(), discard=0)
+        self.assertEqual(set(found.table.verdict), {"same"}, str(found))
+        self.assertIn("No difference found. This is needed, but it is no proof", str(found))
+        # every parameter of every source, without the binaries, whose number never changes
+        sizes = {name: _stores.NLEAVES[name] * len(_stores.RANGES[name])
+                 for name in NAMES if name != "gb"}
+        self.assertEqual(found.table.branch.value_counts().to_dict(), {"": 1, **sizes})
+        self.assertRegex(found.notes[0], "the sources of gb come and go")
+        verdicts = self.find(Chains(time=6.0), discard=0).table.verdict      # 20 independent draws
+        self.assertEqual(set(verdicts) - {"too slow"}, {"same"})
+        self.assertLess((verdicts == "too slow").mean(), 0.15)
+
+    def test_the_numbers_are_those_of_the_samples(self):
+        chains = Chains(time=3.0, names=["mbh", "psd"])
+        for basis, name in (("sampling", "logM"), ("physical", "m1")):
+            found = self.find(chains, discard=20, basis=basis)
+            run = open_store(self.path)
+            table = run["mbh"].samples(discard=20, basis=basis)
+            own = table[table.leaf == 1].groupby("walker")[name]
+            row = found.table.set_index(["branch", "source", "parameter"]).loc[("mbh", 1, name)]
+            np.testing.assert_allclose([row[f"mean_{w}"] for w in range(WALKERS)], own.mean())
+            np.testing.assert_allclose([row[f"width_{w}"] for w in range(WALKERS)], own.std(ddof=0))
+        row = found.table.iloc[0]
+        self.assertEqual(row.parameter, "log_like")
+        self.assertAlmostEqual(row.mean_2, run.log_like(discard=20)[2].mean())
+
+    def test_a_walker_in_a_wrong_place(self):
+        chains = Chains()
+        name = chains.column("emri", "logm1")
+        chains.coords["emri"][:, 3, 1, name] += 8 * chains.width["emri"][name]
+        found = self.find(chains)
+        (row,) = found.table[found.table.verdict == "differs"].itertuples()
+        self.assertEqual((row.branch, row.source, row.parameter, row.walker), ("emri", 1, "logm1", 3))
+        self.assertGreater(row.rhat, 1.5)
+        self.assertAlmostEqual(row.shift, 8, delta=1)
+        self.assertGreater(row.draws, 40)           # each walker moves well,
+        self.assertLess(row.ess, 15)                # and all together know little
+        self.assertIn("The walkers differ: emri 1", str(found))
+        self.assertEqual(set(self.find(chains, [0, 1, 2]).table.verdict), {"same"})
+
+    def test_one_of_many_walkers(self):
+        """R-hat stays small however far it is, and its distance tells; also when the chains are slow."""
+        rng = np.random.default_rng(8)
+        for time in (10, 60):
+            chains = [slow(rng, (200, 300), time) for _ in range(16)]
+            chains[5] = chains[5] + 40
+            rows = compare._agreement("mbh", 0, range(300), chains, {}, range(16))
+            self.assertEqual({row["walker"] for row in rows}, {5})
+            self.assertGreater(np.mean([row["verdict"] == "differs" for row in rows]), 0.8)
+            self.assertLess(np.median([row["rhat"] for row in rows]), 2)
+            self.assertAlmostEqual(np.median([row["shift"] for row in rows]), 40, delta=8)
+
+    def test_a_walker_with_another_width(self):
+        """Their means are equal: only the second half of R-hat sees it."""
+        chains = Chains(names=["mbh", "psd"])
+        name = chains.column("mbh", "dist")
+        values = chains.coords["mbh"][:, 1, 0]
+        values[:, name] += 4 * (values[:, name] - values[60:, name].mean())
+        found = self.find(chains).table
+        (row,) = found[found.verdict == "differs"].itertuples()
+        self.assertEqual((row.branch, row.source, row.parameter), ("mbh", 0, "dist"))
+
+    def test_angles(self):
+        """Neither a posterior across 0 nor the two halves of polarisation and phase are a difference."""
+        chains = Chains(names=["mbh", "sobbh", "psd"])
+        column = chains.column("mbh", "alpha")
+        shape = chains.coords["mbh"][..., column].shape
+        chains.coords["mbh"][..., column] = np.random.default_rng(5).normal(scale=0.1, size=shape) % (
+            2 * np.pi)
+        psi, phase = (chains.column("sobbh", name) for name in ("psi", "phi0"))
+        values = chains.coords["sobbh"][:, 2:]
+        values[..., psi] = (values[..., psi] + np.pi / 2) % np.pi
+        values[..., phase] = (values[..., phase] + np.pi / 2) % (2 * np.pi)
+        for basis in ("sampling", "physical"):
+            found = self.find(chains, basis=basis)
+            self.assertEqual(set(found.table.verdict), {"same"}, str(found))
+            row = found.table[(found.table.branch == "mbh") & (found.table.parameter == "alpha")].iloc[0]
+            self.assertAlmostEqual(row.width_0, 0.1, delta=0.03)
+            self.assertTrue(0 <= row.mean_0 < 2 * np.pi)
+
+    def test_too_slow_and_stuck(self):
+        chains = Chains(names=["mbh", "vgb", "psd"])
+        chains.coords["mbh"][:, :, 0] += chains.width["mbh"] * 5 * slow(
+            np.random.default_rng(3), (ROWS, WALKERS, 11), 80)
+        chains.coords["vgb"][:, 1, 1, 0] = 5.1
+        found = self.find(chains)
+        table = found.table[found.table.branch == "mbh"]
+        self.assertGreater((table[table.source == 0].verdict == "too slow").sum(), 8)
+        self.assertEqual(set(table[table.source == 1].verdict), {"same"})
+        (row,) = found.table[found.table.verdict == "stuck"].itertuples()
+        self.assertEqual((row.branch, row.source, row.parameter), ("vgb", 1, "dist"))
+        for line in ("Too slow to tell, below 10 independent draws per walker: mbh 0",
+                     "A walker never moved in these: vgb 1"):
+            self.assertIn(line, str(found))
+        self.assertNotIn("No difference found", str(found))
+
+    def test_the_number_of_binaries(self):
+        chains, rng = Chains(names=["gb", "psd"]), np.random.default_rng(6)
+        live = chains.inds["gb"]
+        for row in range(ROWS):             # one binary comes and goes in every walker
+            for walker in range(WALKERS):
+                if rng.random() < 0.5:
+                    live[row, walker, np.flatnonzero(live[row, walker])[0]] = False
+        found = self.find(chains).table
+        (row,) = found[found.branch == "gb"].itertuples()
+        self.assertEqual((row.source, row.parameter, row.verdict), ("", "n_sources", "same"))
+        self.assertAlmostEqual(row.mean_0, 4.5, delta=0.2)
+        live[:, 3] = False                  # the last walker has found two, and that never changes
+        live[:, 3, :2] = True
+        found = self.find(chains)
+        (row,) = found.table[found.table.branch == "gb"].itertuples()
+        self.assertEqual((row.verdict, row.mean_3, row.walker), ("differs", 2.0, 3))
+        self.assertIn("The walkers differ: number of gb", str(found))
+        self.assertLess(row.shift, -4)
+        live[:, :3, :5], live[:, :3, 5:] = True, False      # no walker ever changes its number
+        found = self.find(chains).table
+        self.assertEqual(found[found.branch == "gb"].verdict.item(), "differs")
+
+    def test_empty_slots(self):
+        chains = Chains(names=["mbh", "sobbh", "psd"])
+        chains.inds["mbh"][:, :, 1] = False         # never there
+        chains.inds["sobbh"][-7:, 2, 0] = False     # lost by one walker
+        found = self.find(chains)
+        self.assertEqual(set(found.table[found.table.branch == "mbh"].source), {0})
+        self.assertEqual(set(found.table[found.table.branch == "sobbh"].source), {"", 1})
+        self.assertEqual(found.notes, [
+            "sobbh 0 is not there in every iteration of every walker, and is left out."])
+
+    def test_what_is_left_out_and_refused(self):
+        chains = Chains(names=["vgb", "psd"])
+        path = chains.store(self.path, branches={"vgb": {"transform": None}})
+        os.remove(path)
+        _stores.make_older(chains.store(path))
+        found = convergence(path, basis="physical")
+        self.assertRegex(found.notes[0], "vgb is left out: This store does not record")
+        self.assertIn("psd", set(found.table.branch))
+        found = convergence(path, [2])
+        self.assertIn("One walker", str(found))
+        self.assertEqual(set(found.table.walker), {2})
+        for error, options in ((ValueError, {"discard": ROWS - 3}), (IndexError, {"walkers": [7]}),
+                               (ValueError, {"walkers": [1, 1]})):
+            with self.assertRaises(error):
+                convergence(path, **options)
+
+    def test_the_command(self):
+        chains = Chains(names=["mbh", "sobbh", "psd"])
+        chains.log_like[:, 3] -= 30
+        chains.store(self.path)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main([self.path, "--convergence", "--discard", "30"]), 0)
+        self.assertRegex(out.getvalue(), r"walkers 0, 1, 2, 3, iterations 30 to 119")
+        self.assertIn("The walkers differ: log-likelihood", out.getvalue())
+        lines = out.getvalue().split("\n")
+        header = next(i for i, line in enumerate(lines) if "rhat" in line)
+        self.assertRegex(lines[header + 1], "log_like .*differs")       # the worst comes first
+
+
 class DrawsTest(unittest.TestCase):
     def test_the_number_of_independent_draws(self):
         rng = np.random.default_rng(4)
@@ -369,6 +548,17 @@ class DrawsTest(unittest.TestCase):
         found = compare._shifts(*sets)
         self.assertGreater(found["wider"][0], 2)
         self.assertNotEqual(found["verdict"][0], "wider")
+
+    def test_r_hat_by_chance(self):
+        """Chains of one distribution are hardly ever above the limit, and a shift of one walker is."""
+        rng = np.random.default_rng(4)
+        for time, shift in ((1, 0.8), (12, 4.0)):
+            chains = [slow(rng, (200, 2000), time) for _ in range(4)]
+            limit = compare._by_chance(200 / time, 4)
+            self.assertLess((r_hat(chains) > limit).mean(), 3e-3)
+            self.assertAlmostEqual(np.median(effective_draws(chains)) * time / 800, 1, delta=0.15)
+            chains[2] = chains[2] + shift
+            self.assertGreater((r_hat(chains) > limit).mean(), 0.9)
 
 
 if __name__ == "__main__":
