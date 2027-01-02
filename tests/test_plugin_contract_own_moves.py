@@ -76,7 +76,7 @@ class OwnMovesTest(OwnMoves):
         branch = dict(ndim=2, priors=names["PRIORS"], signal_gen=names["line_template"],
                       injection=names["TRUTH"][None, :])
         self.check(names["metropolis"], "line", ["ranks"], starts=100, **branch)
-        self.check(names["MetropolisMove"]("full", repeats=2), "line", ["ranks"], starts=50, **branch)
+        self.check(names["MetropolisOperator"]("full", repeats=2), "line", ["ranks"], starts=50, **branch)
 
     def test_the_move_of_single_sources(self):
         """The move behind massive black holes, EMRIs and stellar-mass binaries, with our sine wave."""
