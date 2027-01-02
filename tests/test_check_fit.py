@@ -713,7 +713,7 @@ class ReadyMadeFitsTest(Checks):
         self.line_of(report, "residuals", "ok")
         text = self.line_of(report, "start", "ok")
         self.assertRegex(text, r"mbh (0\.99|1\.0)")
-        self.assertRegex(text, r"sobbh (0\.9|1\.0)")
+        self.assertIn("too faint to find them in the data: sobbh", text)         # a week of data
 
 
 if __name__ == "__main__":

@@ -77,6 +77,8 @@ LEVELS = ("all", "first", "fast")
 #: A stage runs a second time if the first iteration took less than this many seconds. The first one also
 #: compiles code and builds tables, so that the second gives the better time.
 QUICK = 60.0
+#: A source of a lower signal-to-noise ratio cannot be found in the noise.
+FAINT = 8.0
 #: Files that a run reads and does not make: the setting, and when it is used (``data_mode``).
 _FILES = (("general.mojito_data_path", "mojito"), ("general.noise_file", "mojito"),
           ("general.ldc_source_file", "sangria"), ("general.past_file_for_start", None),
@@ -207,7 +209,7 @@ class _Check:
         finally:
             self.clean_up()
             np.random.set_state(numbers)
-        self.report._seconds = time.perf_counter() - self.report._start
+        self.report._seconds = self.comm.bcast(time.perf_counter() - self.report._start, root=0)
         self.say("\n".join(self.report._end()))
         return self.report
 
@@ -683,17 +685,22 @@ class _Check:
                     "changed?"))
             text += f"; row {int(backend.iteration)} of the store gives the same up to {off:.2g}"
         elif getattr(run.curr.general_info, "data_mode", None) == "synthetic":
-            shares = _share_in_the_data(run)
-            for name, sources in shares.items():
+            shares, faint = {}, []
+            for name, sources in _share_in_the_data(run).items():
+                shares[name] = [share for share, snr in sources if snr >= FAINT]
+                if not shares[name]:        # the noise alone can look like one of them, or like ten
+                    faint.append(name)
+                    del shares[name]
                 for i, (share, snr) in enumerate(sources):
-                    if not abs(share - 1) <= 0.05 + 5 / max(snr, 1e-300):
+                    if snr >= FAINT and not abs(share - 1) <= 0.05 + 5 / snr:
                         self.find("start", "FAILED", (
                             f"source {i} of {name}: the data have {share:.2f} times the template of the parameters "
                             f"that it was injected with (SNR {snr:.0f}), and should have it once. Data and templates "
                             "are not made with the same conventions or settings."))
             if shares:
                 text += "; the data have the injected sources, each of them this many times: " + ", ".join(
-                    f"{name} {_range([share for share, _ in sources], '.3f')}" for name, sources in shares.items())
+                    f"{name} {_range(found, '.3f')}" for name, found in shares.items())
+            text += f"; too faint to find them in the data: {', '.join(faint)}" if faint else ""
         self.find("start", "ok", text)
         if self.report.failed():
             raise _Found("")        # it has been said
