@@ -2654,6 +2654,14 @@ def band_gpu_assignment(
     raise ValueError(f"Unknown band_gpu_assignment mode: {mode!r}")
 
 
+def _tell(array, sign, index) -> None:
+    """Call ``array.on_change``, if it is set, for the containers ``index`` (``None``: all)."""
+    on_change = getattr(array, "on_change", None)
+    if on_change is not None:
+        for i in range(array.num_acs) if index is None else np.atleast_1d(asnumpy(index)):
+            on_change(int(i), sign)
+
+
 class AnalysisContainerArray:
     """Container for multiple :class:`AnalysisContainer` objects.
 
@@ -3703,12 +3711,6 @@ class AnalysisContainerArray:
     #: :meth:`apply_signal_from_params` change a residual; see :attr:`AnalysisContainer.on_change`.
     on_change: Optional[Callable] = None
 
-    def _tell(self, sign, index) -> None:
-        """Call :attr:`on_change` for the containers ``index`` (``None``: all)."""
-        if self.on_change is not None:
-            for i in range(self.num_acs) if index is None else np.atleast_1d(asnumpy(index)):
-                self.on_change(int(i), sign)
-
     def signal_operation(
         self,
         sign: int,
@@ -3748,7 +3750,7 @@ class AnalysisContainerArray:
             AssertionError: When ``data_index`` is ``None`` and the template count differs
                 from ``acs_total_entries``, or a ``data_index`` entry is out of range.
         """
-        self._tell(sign, data_index)
+        _tell(self, sign, data_index)
         # ---- normalise *templates* to a flat list of DomainBase ----
         if isinstance(templates, DomainBaseArray):
             item_list = list(templates)
@@ -3952,7 +3954,7 @@ class AnalysisContainerArray:
                     f"({len(index_arr)})"
                 )
 
-        self._tell(sign, index_arr)
+        _tell(self, sign, index_arr)
         acs_flat = self.acs.flatten()
 
         def _slice_row(p, r):

@@ -1640,6 +1640,9 @@
  "GF_PRINT_RECIPE": [
   "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GF_PRINT_RECIPE')"
  ],
+ "GF_RESIDUAL_CHECK": [
+  "src/lisatools/globalfit/branchview.py: os.environ.get('GF_RESIDUAL_CHECK', '0')"
+ ],
  "GF_SUBSTATE_CHECK": [
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_SUBSTATE_CHECK', '1')"
  ],

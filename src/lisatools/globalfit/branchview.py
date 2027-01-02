@@ -582,8 +582,8 @@ class OwnResidual:
 
     def __exit__(self, kind, error, traceback):
         if self._residual == "full":
-            if kind is None and residual_check_enabled():
-                check_residual(self._containers, self.state)
+            if kind is None:
+                self._check_numbers()
             return
         if self._same is not None:
             return
@@ -598,10 +598,15 @@ class OwnResidual:
         finally:
             _open_work(self._containers).own = None
             self._base = self._live = self._old = self._old_sub_states = None
-        if kind is None and residual_check_enabled():
-            check_residual(self._containers, self.state)
+        if kind is None:
+            self._check_numbers()
 
     # -- inside -----------------------------------------------------------------
+
+    def _check_numbers(self):
+        allowed = allowed_difference()
+        if allowed is not None:
+            check_residual(self._containers, self.state, allowed)
 
     def _check_the_same(self, outer, state):
         """An operator opens the block itself, and lisatools has done it before the call."""
@@ -801,27 +806,33 @@ def _with_own_sources(model, sources):
     return model
 
 
-def residual_check_enabled() -> bool:
-    """Whether the residuals are computed again after every function operator, to compare (``GF_RESIDUAL_CHECK``)."""
-    return os.environ.get("GF_RESIDUAL_CHECK", "0") != "0"
+def allowed_difference():
+    """How much a residual may differ from the parameters (``GF_RESIDUAL_CHECK``), ``None`` for no check.
+
+    ``0``, the default: no check. ``1``: 1e-8 of the largest number in the data. Another number: this fraction.
+    """
+    allowed = float(os.environ.get("GF_RESIDUAL_CHECK", "0") or 0)
+    return None if allowed <= 0 else 1e-8 if allowed == 1 else allowed
 
 
-def check_residual(containers, state) -> None:
+def check_residual(containers, state, allowed: float = 1e-8) -> None:
     """Compare every residual with the data minus the templates of all sources in ``state``.
 
     Slow: it builds every template. ``GF_RESIDUAL_CHECK=1`` calls it after every function
     operator. It says nothing when the templates of a branch cannot be built here, and a signal that
     you have subtracted by hand counts as a difference.
 
-    The ready-made operators of black holes subtract templates that are made in a faster way, and slightly different. Beside
-    them, allow for it: ``GF_RESIDUAL_CHECK=1e-5``.
+    The ready-made operators of black holes subtract templates that are made in a faster way, and slightly
+    different. Beside them, allow for it: ``GF_RESIDUAL_CHECK=1e-5``.
+
+    Args:
+        containers: The containers of a run.
+        state (GFState): The state.
+        allowed: The difference that is allowed, as a fraction of the largest number in the data.
 
     Raises:
-        ValueError: A residual differs by more than 1e-8 of the largest number in the data, or by more than the
-            number in ``GF_RESIDUAL_CHECK``, if it is not 1.
+        ValueError: A residual differs by more.
     """
-    allowed = float(os.environ.get("GF_RESIDUAL_CHECK", "1"))
-    allowed = allowed if 0 < allowed < 1 else 1e-8
     names = [name for name, b in state.branches.items() if name not in NOISE_BRANCHES and b.inds[0].any()]
     unknown = [name for name in names if _why_not(containers, state, name) is not None]
     if unknown:
