@@ -66,11 +66,21 @@ _SUBMODULES = frozenset(module.name for module in pkgutil.iter_modules(__path__)
 __all__ = sorted(_DEFINED_IN)
 
 
+def _load(module):
+    try:
+        return importlib.import_module(f"{__name__}.{module}")
+    except AttributeError as error:
+        # Python would only say that the name cannot be imported, and hide the reason
+        raise ImportError(
+            f"{__name__}.{module} could not be loaded: {error}. Is there a file in your folder with "
+            "the name of a module that it needs?") from error
+
+
 def __getattr__(name):
     if name in _DEFINED_IN:
-        value = getattr(importlib.import_module(f"{__name__}.{_DEFINED_IN[name]}"), name)
+        value = getattr(_load(_DEFINED_IN[name]), name)
     elif name in _SUBMODULES:
-        value = importlib.import_module(f"{__name__}.{name}")
+        value = _load(name)
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     globals()[name] = value
