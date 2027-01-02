@@ -95,9 +95,9 @@ jobs:
         run: |
           cd BBHx
           python -W ignore -m pytest -q -rfEs tests/test_jax_backend.py
-      - name: Times after
+      - name: Break one thing at a time
         if: always()
-        run: python -W ignore LISAanalysistools/trial/time_after.py
+        run: python LISAanalysistools/trial/mutate.py
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
