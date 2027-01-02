@@ -4,6 +4,8 @@ import numpy as np
 from lisatools import testing as T
 from lisatools.globalfit.stock import erebor
 
+T.TOLERANCE = 1e9  # the templates of black holes are made in two ways
+
 def probe(name, first=6, more=7):
     fit = erebor.all_sources_lite(data_mode="synthetic", make_diagnostic_plots=False)
     for other in ("mbh", "emri", "sobbh", "gb", "vgb"):

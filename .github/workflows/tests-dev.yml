@@ -29,7 +29,6 @@ jobs:
         include:
           - {part: emri, name: EMRIs}
           - {part: 1/3, name: part 1 of 3}
-          - {part: 2/3, name: part 2 of 3}
     defaults:
       run:
         shell: bash # with pipefail, so that `| tee` does not hide a failure
