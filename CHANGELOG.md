@@ -45,8 +45,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `mcoughlin`)
 - JAX functions for orbits, response, transforms and noise: `lisatools.jax`.
 - The chunked-heterodyne likelihood in the wavelet domain in JAX, for any source that you write:
-  `lisatools.jax.wdm.chunked_het`. It agrees with the C++ code to 1e-12, and has the first and second
-  derivatives. For galactic binaries, use `GBWDMComputations(..., force_backend="jax")` of gbgpu with
+  `lisatools.jax.wdm.chunked_het`. It has the first and second derivatives too. The inner products of
+  galactic binaries agree with the C++ code to 1e-12. For them, use `GBWDMComputations(..., force_backend="jax")` of gbgpu with
   `get_ll_grad_wdm` and `hessian_wdm`, and for stellar-mass black hole binaries `SOBBHWDMComputations` of bbhx.
 - `lisatools_citations` prints the papers behind the parts you use, as BibTeX.
 - Orbits can take their frame, their start time and the step of their grid as arguments.
