@@ -17,6 +17,11 @@ settings and domain, and the cubic spline of ``gpubackendtools``. Every other
 slot holds a stand-in that raises ``NotImplementedError`` when it is used, not
 when the backend is made. The optional slots (default ``None``) stay ``None``,
 which makes their callers take the route without the kernel.
+
+Other packages build their backend on this one, as in C++ (``gbgpu_jax``): their
+table is that of :func:`jax_methods` with their own classes added,
+:func:`fill_table` puts the stand-ins (:func:`not_in_jax`) into the slots that are
+left, and :class:`JaxBackend` takes the place of ``CpuBackend``.
 """
 from __future__ import annotations
 
@@ -48,12 +53,12 @@ def _check_jax():
     return jnp
 
 
-def _unimplemented(name):
-    """Return a stand-in for the class or function ``name``: using it raises ``NotImplementedError``."""
+def not_in_jax(name, package):
+    """Return a stand-in for the class, function or method ``name``: using it raises ``NotImplementedError``."""
     class _NotImpl:
         def __init__(self, *args, **kwargs):
             raise NotImplementedError(
-                f"{name} is not available in the JAX backend of lisatools. "
+                f"{name} is not available in the JAX backend of {package}. "
                 "Use force_backend='cpu' or one of the CUDA backends here."
             )
     _NotImpl.__name__ = name
@@ -72,12 +77,26 @@ def _check_orbits_jax(*args, **kwargs):
     return None
 
 
-def _jax_methods_loader() -> LISAToolsBackendMethods:
-    """Build the JAX backend's method table (see the module docstring).
+def fill_table(table, package, **methods):
+    """Make the method table of a JAX backend.
+
+    Args:
+        table (type): Subclass of :class:`~lisatools.cutils.LISAToolsBackendMethods`.
+        package (str): Name of the package, for the message of the stand-ins.
+        **methods: The slots that have a JAX version.
 
     Returns:
-        LISAToolsBackendMethods: The table, ``xp=jax.numpy``.
+        LISAToolsBackendMethods: The table. Every required slot that is not in ``methods`` holds a
+        stand-in that raises ``NotImplementedError`` when it is used.
     """
+    for slot in dataclasses.fields(table):
+        if slot.name not in methods and slot.default is dataclasses.MISSING:
+            methods[slot.name] = not_in_jax(slot.name, package)
+    return table(**methods)
+
+
+def jax_methods() -> dict:
+    """Import JAX, set it up, and return what lisatools has in JAX: slot name to class or value."""
     jnp = _check_jax()
     from gpubackendtools.jax.cubic_spline import CubicSplineWrapJAX
 
@@ -86,7 +105,7 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
     from .wdm import WDMDomainWrapJAX, WDMSettingsWrapJAX
 
     # On the JAX side the wrapper and the wrapped class are the same.
-    methods = dict(
+    return dict(
         OrbitsWrap=OrbitsWrapJAX,
         Orbits=OrbitsWrapJAX,
         check_orbits=_check_orbits_jax,
@@ -99,21 +118,36 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         TDITypeDict={"XYZ": 1, "AET": 2, "AE": 3},
         xp=jnp,
     )
-    for slot in dataclasses.fields(LISAToolsBackendMethods):
-        if slot.name not in methods and slot.default is dataclasses.MISSING:
-            methods[slot.name] = _unimplemented(slot.name)
-    return LISAToolsBackendMethods(**methods)
 
 
-class LISAToolsJaxBackend(Backend, LISAToolsBackend):
+class JaxBackend(Backend):
+    """What the JAX backends of all packages share: there is no compiled module.
+
+    A subclass sets ``_name``, the name in the registry. ``xp`` is ``jax.numpy``.
+
+    Args:
+        methods (LISAToolsBackendMethods): The method table.
+    """
+
+    def __init__(self, methods):
+        super().__init__(name=self._name, methods=methods, features=Backend.Feature.NUMPY)
+
+    @staticmethod
+    def _check_module_installed(*args, **kwargs):
+        """No-op: there is no compiled module to check (jax is checked at construction)."""
+        return None
+
+    synchronize = GBTJaxBackend.synchronize  # what the stage timer waits with
+
+
+class LISAToolsJaxBackend(JaxBackend, LISAToolsBackend):
     """JAX backend object plugged into ``Globals().backends_manager``.
 
     Registered as ``"lisatools_jax"`` by ``lisatools/__init__`` and made when it
     is first asked for; get it with
     ``lisatools.get_backend("jax")`` or pick it per object with
     ``force_backend="jax"``. ``xp`` is ``jax.numpy`` and ``OrbitsWrap`` is
-    :class:`~lisatools.jax.orbits.OrbitsWrapJAX`. There is no compiled module,
-    so :meth:`_check_module_installed` is a no-op.
+    :class:`~lisatools.jax.orbits.OrbitsWrapJAX`.
 
     Args:
         *args: Ignored.
@@ -134,18 +168,6 @@ class LISAToolsJaxBackend(Backend, LISAToolsBackend):
     _name = "lisatools_jax"
 
     def __init__(self, *args, **kwargs):
-        methods = _jax_methods_loader()
-        Backend.__init__(
-            self,
-            name=self._name,
-            methods=methods,
-            features=Backend.Feature.NUMPY,
-        )
+        methods = fill_table(LISAToolsBackendMethods, "lisatools", **jax_methods())
+        JaxBackend.__init__(self, methods)
         LISAToolsBackend.__init__(self, methods)
-
-    @staticmethod
-    def _check_module_installed(*args, **kwargs):
-        """No-op: there is no compiled module to check (jax is checked at construction)."""
-        return None
-
-    synchronize = GBTJaxBackend.synchronize  # what the stage timer waits with

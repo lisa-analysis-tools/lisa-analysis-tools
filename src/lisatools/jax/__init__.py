@@ -11,11 +11,12 @@ same way it consumes the CPU / CUDA ones, and builds on the two
 subpackages:
 
 - :mod:`lisatools.jax.response`: the LISA response (sky projection,
-  ``get_tdi_Xf_single``), :class:`~lisatools.jax.response.tdi_config.TDIConfigWrapJAX`,
+  ``get_tdi_Xf_single``, ``run_wave_tdi``), :class:`~lisatools.jax.response.tdi_config.TDIConfigWrapJAX`,
   amplitude / phase extraction and the :class:`~lisatools.jax.response.base.JaxAmpPhaseSource`
   source contract.
 - :mod:`lisatools.jax.wdm`: the WDM settings / domain / wavelet-lookup
-  wrappers and :func:`~lisatools.jax.wdm.fast_inner.fast_wdm_inner_jax`.
+  wrappers, :func:`~lisatools.jax.wdm.fast_inner.fast_wdm_inner_jax`, and the chunked-heterodyne
+  likelihood with its derivatives (:mod:`lisatools.jax.wdm.chunked_het`).
 
 Per the backend implementation hierarchy (``docs/conventions.md``) the JAX
 path may differ internally from the C++ one but must match it at the
