@@ -121,7 +121,7 @@ from .moves import (
 )
 from .moves.gbbands import closed_band_sources
 from .moves.gbspecialstretch import GBSpecialBase
-from .moves.globalfitmove import _RuntimeMove
+from .moves.globalfitmove import _RuntimeOperator
 
 # Type-only imports. These live under TYPE_CHECKING because ``run`` imports this
 # module (``run.py`` -> ``from .recipe import Recipe``); importing ``.run`` /
@@ -672,7 +672,7 @@ class Recipe(OldMethodNames):
         if isinstance(operator, str):
             return Operator(operator, branch=branch)
         if hasattr(operator, "propose"):
-            return _RuntimeMove(operator, name=name, branch=branch)
+            return _RuntimeOperator(operator, name=name, branch=branch)
         if callable(operator):
             return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like)
         raise TypeError(

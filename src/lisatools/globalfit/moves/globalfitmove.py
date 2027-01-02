@@ -14,7 +14,7 @@ keep ``Move`` in their names for now.
 
 Contents, in pipeline order:
 
-* :class:`Operator` / :class:`OperatorBuildContext` (and the private ``_RuntimeMove``
+* :class:`Operator` / :class:`OperatorBuildContext` (and the private ``_RuntimeOperator``
   wrapper): what a recipe :class:`~lisatools.globalfit.recipe.Stage` holds and
   what ``Stage.setup`` hands each operator at materialization.
 * :class:`GlobalFitOperator`: the mixin every runtime global-fit operator carries
@@ -393,7 +393,7 @@ class Operator:
 Move = Operator
 
 
-class _RuntimeMove(Operator):
+class _RuntimeOperator(Operator):
     """Private wrapper for a fully constructed runtime operator added to a recipe.
 
     Created by the recipe's operator coercion when a user passes an
@@ -425,6 +425,9 @@ class _RuntimeMove(Operator):
     def setup(self, ctx: OperatorBuildContext):
         """Return the wrapped constructed move unchanged."""
         return self.move
+
+
+_RuntimeMove = _RuntimeOperator  # the name before 2.0.0b1, for stored pickles
 
 
 class GlobalFitOperator:

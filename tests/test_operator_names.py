@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import warnings
 
+from eryn.moves import StretchMove
 from eryn.priors import UniformDistribution
 
 import lisatools.globalfit as gf
@@ -140,6 +141,13 @@ class RecipeTest(unittest.TestCase):
         there.stock_moves = built = {"a": object()}
         self.assertIs(there.stock_operators, built)
         self.assertEqual(pickle.loads(pickle.dumps(there)).stock_moves, {})
+
+    def test_a_constructed_move(self):
+        there = Recipe([Stage("a")])
+        there.add_operator(StretchMove(), name="stretch", branch="line")
+        self.assertEqual(there.list_operators(),
+                         "[pe] a:\n    stretch  <- _RuntimeOperator branch=line")
+        self.assertIs(globalfitmove._RuntimeMove, globalfitmove._RuntimeOperator)
 
     def test_an_old_pickle(self):
         for there in (pickle.loads(OLD_PICKLE), pickle.loads(pickle.dumps(pickle.loads(OLD_PICKLE)))):
