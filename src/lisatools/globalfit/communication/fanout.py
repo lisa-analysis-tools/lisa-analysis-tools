@@ -82,6 +82,8 @@ PING_OP = "ping"
 #: builtin every ComputeService installs: the rank's current per-walker
 #: likelihood over its block (see WalkerFanout.gather_likelihood).
 LIKELIHOOD_OP = "likelihood"
+#: builtin: the operators that the rank can run (see WalkerFanout.check_operators)
+OPERATORS_OP = "operators"
 #: builtin: sha1 of the rank's residual buffers (replica agreement check)
 RESIDUAL_HASH_OP = "residual_hash"
 
@@ -577,6 +579,34 @@ class WalkerFanout:
             raise RuntimeError(f"rank layouts disagree: {digests}")
         return digests
 
+    def check_operators(self, names):
+        """Stop if an operator exists on one rank and not on another.
+
+        Nothing sends the operators themselves. Every rank builds the fit, and the head then
+        names the one to run.
+
+        Args:
+            names: ``(stage, operator)`` pairs of the head, without those that run on the head only.
+
+        Raises:
+            RuntimeError: A rank has others. The message says which.
+        """
+        names = set(names)
+        there = self.run(
+            OPERATORS_OP,
+            per_rank_payload=lambda r, w0, w1: None,
+            local_body=lambda payload, model: names,
+            merge=lambda results: results,
+        )
+        for rank, found in there.items():
+            for missing, where in ((names - set(found), f"not on rank {rank}"),
+                                   (set(found) - names, f"on rank {rank} and not on the first one")):
+                if missing:
+                    what = ", ".join(f"{name!r} (stage {stage!r})" for stage, name in sorted(missing, key=str))
+                    raise RuntimeError(
+                        f"The ranks have built different fits. These operators are {where}: {what}. Every rank has "
+                        "to run the same script, and to add the same operators under the same names before fit.run().")
+
     def stop(self):
         """Send :data:`STOP_OP` to every worker once (head-only; no reply expected).
 
@@ -701,9 +731,9 @@ class ComputeService:
                 # Registry keys are ``(stage_name, move_name)`` (run.py
                 # _serve_registry: names recur across stages) with a bare-name
                 # fallback for stage-less registries (tests, hand-built).
-                move = self.registry.get((clock.get("stage"), move_name))
+                move = self.registry.get((clock.get("stage"), move_name), self.registry.get(move_name))
                 if move is None:
-                    move = self.registry[move_name]
+                    raise KeyError(f"rank {self.rank} has no operator {move_name!r}")
                 if "stage_kind" in clock:
                     move.gf_stage_kind = clock["stage_kind"]
                 if clock.get("stage") is not None:

@@ -203,8 +203,47 @@ print(fit.list_operators())
 Here, too, the residual is the data minus everything. You update `state.log_like` yourself, as the last line of `propose` does. `state.log_prior`
 stays at zero unless you fill it too. `Operator` also takes `every=5`, which runs the operator at every
 fifth iteration, and a recipe can have several stages with different operators.
-[Ranks and GPUs in an operator](ranks_and_gpus.md) shows a full operator that runs on several GPUs. The view
-works there too, and serves the walkers of each rank.
+
+## Where your function runs
+
+On a laptop, one process has all walkers. On a cluster, a fit is often several processes, one for each GPU, and each has
+some of the walkers. MPI, with which they talk, calls them *ranks*. Write your function once. lisatools calls it on
+every rank, for the walkers of this rank, and puts the results together:
+
+```text
+one process                          four ranks, mpiexec -n 5 (the fifth saves)
+
+metropolis(model, state)             rank 0  metropolis(model, state)   walker 0
+    walkers 0, 1, 2, 3               rank 1  metropolis(model, state)   walker 1
+                                     rank 2  metropolis(model, state)   walker 2
+                                     rank 3  metropolis(model, state)   walker 3
+                                     then rank 0 collects parameters, accepted steps and log-likelihoods
+```
+
+In each call, `model` and `state` are about the walkers of this rank and no others: their residuals, their noise, their
+parameters, and arrays like `state.log_like` with one column for each of them. So go through `view.walkers`, or
+`enumerate(model.analysis_container_arr)`, and never write the number of walkers into the function.
+The view, `residual=`, `model.own_sources` and everything else on this page work in the same way. It is the same for the
+`propose` of a class, way 3.
+
+- **Start the fit with `fit.run()`,** in the same script on every rank ([Run on a cluster](run_on_a_cluster.md)).
+  `fit.sample()` is for one process. Every rank builds the fit, and nothing sends your function to the others. So
+  add the same operators under the same names on all of them, before `fit.run()`. If one is missing somewhere, the run stops at
+  the start and names it.
+- **Random numbers:** `model.random` is another stream on every rank. So one process and four ranks give other
+  chains, of the same distribution. A function that draws nothing gives the same numbers.
+- **Other walkers:** a function that reads the parameters of other walkers sees those of its rank. With one walker for each
+  rank there are none.
+- **What your function keeps** in variables of its own stays on its rank.
+- **A function that only looks,** to print or to plot something, can run once instead:
+  `fit.add_operator(look, on="head")`. It runs on rank 0 and sees the parameters of all walkers, and the residuals of
+  the walkers of rank 0. If it changes a parameter or a residual, the run stops, because the other ranks would not know.
+- **The temperatures** of a branch that has them (`state.sub_states`) travel too, except those of galactic binaries, which
+  are large. An operator of theirs says `branch="gb"`.
+- **Ranks that share a walker** (`ranks_per_block`) cannot run functions, and say so.
+
+To see how your function behaves on several ranks without a cluster, use [Check your plug-in](check_your_plugin.md): it
+compares one process with one rank for each walker.
 
 ## Several sources in one step
 
@@ -492,5 +531,4 @@ and a restart begins at the starting points.
 - The view serves branches that you added with a `signal_gen`, and the massive black holes, EMRIs and
   stellar-mass binaries of the ready-made fits. It refuses the noise and the galactic binaries.
 - It reads and writes the coldest temperature only.
-- Ways 1 and 2 work in one process. Under several MPI ranks the view stops with an error, except
-  in a full operator that runs on every rank.
+- Way 2, the loop, works in one process.

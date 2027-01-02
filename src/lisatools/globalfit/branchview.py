@@ -56,8 +56,9 @@ def _sub_state(state, branch):
 def _why_not(containers, state, branch):
     """Why the templates of ``branch`` cannot be built here (``None``: they can)."""
     sub_state = (getattr(state, "sub_states", None) or {}).get(branch)
-    if isinstance(sub_state, GBState):
-        return (f"holds galactic binaries ({type(sub_state).__name__}), which only their own operators "
+    kind = (getattr(state, "sub_state_bases", None) or {}).get(branch) if sub_state is None else type(sub_state)
+    if isinstance(kind, type) and issubclass(kind, GBState):  # on a rank the sub-state itself may not be there
+        return (f"holds galactic binaries ({kind.__name__}), which only their own operators "
                 "can change so far")
     if branch in NOISE_BRANCHES:
         return "describes the noise and has no template"
@@ -74,8 +75,8 @@ def _check_walkers(containers, state, branch):
     if len(containers) != nwalkers:
         raise RuntimeError(
             f"This process holds the residuals of {len(containers)} of {nwalkers} walkers. "
-            "Under several MPI ranks a view needs an operator that runs on every rank "
-            "(WalkerFanoutMixin). A function works in one process, with fit.sample()."
+            "Under several MPI ranks a view needs an operator that runs on every rank, as a function "
+            'does unless it was added with on="head".'
         )
 
 
@@ -114,9 +115,8 @@ def branch_view(model, state, branch: str) -> "BranchView":
     source, as in ``fit.add_branch(name, ndim=..., priors=..., signal_gen=...)``, with or
     without a sub-state of your own, and for the ready-made massive black holes, EMRIs and
     stellar-mass binaries. In a run on one process it works everywhere. Under
-    several MPI ranks it works in an operator that runs on every rank
-    (:class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`), on the walkers of
-    that rank.
+    several MPI ranks it works in an operator that runs on every rank, as functions do, on the
+    walkers of that rank.
 
     Inside a function that lisatools hands its own sources (:class:`OwnResidual`) the view knows
     what is in the residual already.
@@ -130,8 +130,8 @@ def branch_view(model, state, branch: str) -> "BranchView":
         KeyError: The fit has no such branch.
         ValueError: The view cannot serve the branch: it has no ``signal_gen`` (the noise
             branches, for example), or it holds galactic binaries.
-        RuntimeError: The state has more walkers than this process has residuals: a
-            function operator under several MPI ranks.
+        RuntimeError: The state has more walkers than this process has residuals: an
+            operator that runs on the first of several MPI ranks only.
     """
     if branch not in state.branches:
         raise KeyError(f"No branch {branch!r} in this fit. Its branches: {list(state.branches)}.")

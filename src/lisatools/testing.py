@@ -1064,13 +1064,17 @@ def _check_ranks(report, lab, end, result):
     """One process with all walkers against one rank for each walker."""
     from .globalfit.communication.fakecomm import FakeWorld
     from .globalfit.hdfbackend import GFHDFBackend
-    from .globalfit.moves import FunctionMove, GlobalFitMove
+    from .globalfit.moves import GlobalFitMove
+    from .globalfit.moves.globalfitmove import _does_its_own_bookkeeping
 
     runtime = lab.runtime(lab.start(state=end))
-    if isinstance(runtime, FunctionMove) or not isinstance(runtime, GlobalFitMove) \
-            or type(runtime).gf_serve is GlobalFitMove.gf_serve:
+    if any(getattr(move, "on", None) == "head" for move in (*lab.moves, runtime)):
+        report._add("ranks", "not run", 'it runs on the first rank only (on="head")')
+        return
+    serves = isinstance(runtime, GlobalFitMove) and type(runtime).gf_serve is not GlobalFitMove.gf_serve
+    if not serves and _does_its_own_bookkeeping(runtime):
         report._add("ranks", "not run", (
-            "the move works in one process. For several ranks, write a full move with\n"
+            "the move inherits from one that works in one process. For several ranks, write a full move with\n"
             "WalkerFanoutMixin, see the page \"Ranks and GPUs in a proposal\""))
         return
     steps, wrong = 2, []

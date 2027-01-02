@@ -16,8 +16,6 @@ checked is on the [TODO page](todos.md) instead.
 
 ## Global fit (experimental)
 
-- **A function operator reaches only some walkers under MPI.** It runs on the head rank and
-  sees the head's walkers. See [Ranks and GPUs in an operator](../howto/ranks_and_gpus.md).
 - **A run that was stopped and goes on is not the same chain** as one that was never stopped. Some operators make
   their table of step sizes again at the start, and the temperatures of black holes and EMRIs adapt as fast as in
   a new run. So two such runs cannot be compared number by number. Parameters, residuals and log-likelihoods are

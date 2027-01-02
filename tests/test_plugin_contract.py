@@ -16,7 +16,7 @@ from scipy import stats
 
 from lisatools import testing
 from lisatools.domains import TDSettings, TDSignal
-from lisatools.globalfit import Move, api, branch_view
+from lisatools.globalfit import FunctionMove, Move, api, branch_view
 from lisatools.globalfit.hdfbackend import ModuleSubBackend
 from lisatools.globalfit.moves import GlobalFitMove
 from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
@@ -306,8 +306,8 @@ class MoveTest(Checks):
                 with view.conditional_residual(0):
                     return super().log_ratio(view, 0, old, new)
 
-        self.find(["walkers"], "in another order", Defect())
-        self.find(["walkers", "ranks"], "in another order", Full(Defect()))
+        for move in (Defect(), Full(Defect())):
+            self.find(["walkers", "ranks"], "in another order", move)
 
     def test_a_number_from_all_walkers(self):
         # the mean over the walkers does not depend on their order, but on a rank there is one
@@ -316,7 +316,8 @@ class MoveTest(Checks):
                 self.step = Metropolis.step * (1 + np.ptp(state.branches["line"].coords[0, :, 0, 0]) / 1e-2)
                 return super().__call__(model, state)
 
-        self.find("ranks", "4 ranks with one walker each do not give", Full(Defect()))
+        for move in (Defect(), Full(Defect())):
+            self.find("ranks", "4 ranks with one walker each do not give", move)
 
     def test_what_cannot_be_checked_says_so(self):
         def report(move, **kwargs):
@@ -332,8 +333,9 @@ class MoveTest(Checks):
                     pass
                 return super().draw(old, random)
 
-        self.assertIn("ranks", report(Metropolis()).not_run())
-        self.assertEqual(report(Metropolis()).not_run(), ["ranks", "no data", "data"])
+        self.assertEqual(report(Metropolis()).not_run(), ["no data", "data"])
+        looks = report(FunctionMove(Metropolis(), name="looks", on="head"))
+        self.assertIn("ranks", looks.not_run())
         self.assertIn("somewhere else than model.random", words(report(Numpys())))
         self.assertIn("draws again and again", words(report(Until())))
         self.assertIn("parameters of other walkers", words(report(Metropolis(), reads_other_walkers=True)))
