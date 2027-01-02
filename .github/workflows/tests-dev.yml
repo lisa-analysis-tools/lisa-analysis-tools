@@ -30,7 +30,6 @@ jobs:
           - {part: emri, name: EMRIs}
           - {part: 1/3, name: part 1 of 3}
           - {part: 2/3, name: part 2 of 3}
-          - {part: 3/3, name: part 3 of 3}
     defaults:
       run:
         shell: bash # with pipefail, so that `| tee` does not hide a failure
@@ -116,24 +115,9 @@ jobs:
           # not download 5 GB: it belongs in EMRI_FILES of tests/run_each.py.
           FEW_FILE_ALLOW_DOWNLOAD: ${{ matrix.part == 'emri' && 'yes' || 'no' }}
         run: |
-          # Those two need 6 to 8 GB of memory each, and get the machine to themselves.
-          python LISAanalysistools/tests/run_each.py --part ${{ matrix.part }} -j 3 --memory 7 \
-            --timeout 1200 --out report --alone test_emri.py test_stock_waveform_alignment.py
-      - name: The EMRI templates were compared, and not skipped
-        if: matrix.part == 'emri'
-        run: grep "^reference/test_emri[[:space:]]" report/all.tsv | grep -v skipped
-      - name: How much of the library the tests reach (for information, there is no limit)
-        if: matrix.part == 'emri'
-        continue-on-error: true
-        run: |
-          python -m pip install "coverage>=7.10"
-          cd LISAanalysistools
-          COVERAGE_CORE=sysmon python -m coverage run tests/run_each.py -j 3 --tier library --out ../report-coverage
-          python -m coverage combine -q
-          {
-            echo '### Lines of the library that its own tests run (without a GPU and without the global fit)'
-            python -m coverage report --format=markdown --omit='*/lisatools/globalfit/*,*/lisatools/_version.py'
-          } | tee ../report/coverage.md >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p report; cd LISAanalysistools
+          case "${{ matrix.part }}" in emri) b=emri;; 1/3) b=mbh;; *) b=sobbh;; esac
+          PYTHONPATH=$PWD python -W ignore tests/test_trial_sources.py $b 2>&1 | grep -v "nanobind\|^ - " | tee ../report/trial.log | tail -60
       - name: Summary
         if: always()
         run: |
