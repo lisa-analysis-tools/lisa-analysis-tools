@@ -302,7 +302,10 @@ class JaxAgainstCppTest(unittest.TestCase):
         gradient, second = (np.asarray(f(self.params[:1], holder))[0]
                             for f in (comp.get_ll_grad_wdm, comp.hessian_wdm))
         sigma = 1.0 / np.sqrt(-np.diag(second))
-        information = native.information_matrix(self.params[:1], holder, param_eps=0.003 * sigma)[0]
+        information, by_jax = (np.asarray(c.information_matrix(self.params[:1], holder, param_eps=0.003 * sigma))[0]
+                               for c in (native, comp))
+        np.testing.assert_allclose(by_jax * np.outer(sigma, sigma), information * np.outer(sigma, sigma),
+                                   rtol=0, atol=1e-6)
         np.testing.assert_allclose(-second * np.outer(sigma, sigma), information * np.outer(sigma, sigma),
                                    rtol=0, atol=1e-3)
         np.testing.assert_allclose(gradient * sigma, 0.0, atol=1e-9 * np.sqrt(native.get_ll_wdm(self.params[:1], holder)[0]))
@@ -331,6 +334,26 @@ class JaxAgainstCppTest(unittest.TestCase):
                     (by_remove, lambda s: value(add, moved(remove, s))[1]))):
                 np.testing.assert_allclose(by_jax[:, i], (here(1) - here(-1)) / (2 * step), rtol=1e-4,
                                            err_msg=f"parameter {i}, side {k}")
+
+    def test_ecliptic_sky_positions(self):
+        """The old conversion to ICRS coordinates works the same in all methods."""
+        if importlib.util.find_spec("astropy") is None:
+            self.skipTest("needs astropy")
+        from lisatools.response.directresponse import ecliptic_to_icrs
+
+        converted = self.params.copy()
+        converted[:, 7], converted[:, 8] = ecliptic_to_icrs(self.params[:, 7], self.params[:, 8])
+        holder = self.slots(self.comps["cut", "XYZ"][0])
+        for comp in self.comps["cut", "XYZ"]:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                old = [np.asarray(x) for x in (
+                    comp.get_ll_wdm(self.params, holder, convert_to_ra_dec=True),
+                    *comp.get_swap_ll_wdm(self.params, self.params, holder, convert_to_ra_dec=True))]
+            new = [np.asarray(x) for x in (
+                comp.get_ll_wdm(converted, holder), *comp.get_swap_ll_wdm(converted, converted, holder))]
+            for a, b in zip(old, new):
+                np.testing.assert_array_equal(a, b)
 
     def test_what_is_missing_says_so(self):
         native, comp = self.comps["cut", "XYZ"]
