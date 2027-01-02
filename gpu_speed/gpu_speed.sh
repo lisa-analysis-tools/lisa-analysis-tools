@@ -1,14 +1,14 @@
 #!/bin/bash
 # How much faster is the GPU code of a global fit if nvcc may optimize across source files, and if the
-# kernels no longer repeat calculations? Times every call that costs time on the GPU in a long run,
-# with the settings of the launchers, for each variant of the code.
+# kernels no longer repeat calculations, copy no objects and need fewer registers? Times every call that
+# costs time on the GPU in a long run, with the settings of the launchers, for each variant of the code.
 #
 #   bash gpu_speed.sh WORKDIR        (the three .py files must lie next to it)
 #
 # Run it on a node with one GPU, 8 cores or more and access to the internet, after gpu_check.sh, with
 # the CUDA module loaded and the environment of gpu_check.sh active (conda activate gpucheck). That
 # environment is only read: every variant is built from its own clones into an environment of its own
-# in WORKDIR, which must be new or empty. About 30 minutes. Send back WORKDIR/speed.txt and
+# in WORKDIR, which must be new or empty. About 35 minutes. Send back WORKDIR/speed.txt and
 # WORKDIR/speed.json; if something failed, the folder WORKDIR/logs as well. Then delete WORKDIR.
 #
 # The variants, all for the architecture of this GPU only, from the same sources:
@@ -19,10 +19,20 @@
 #               F-statistic, EMRI harmonics in pairs, fewer divisions, half the work for the noise
 #               (branches fewer-evaluations of lisatools and GBGPU)
 #   fewer-lto   both
-#   whole       "now", but all GPU code of GBGPU compiled as one file, without -rdc; three calls
+#   classes     "fewer", and the kernels read orbits, TDI and splines from constant memory: nothing to allocate,
+#               copy and free for a call, and no copy for each thread; the amplitude and phase of a galactic
+#               binary are no virtual methods (branches device-classes)
+#   classes-lto the same with *_CUDA_LTO for GBGPU; the calls for galactic binaries only
+#   blocks      "classes-lto", and the compiler has to stay below 128 registers a thread, so that 4 blocks of 128
+#               threads fit on a multiprocessor instead of 2 (3 for the lookup on an A100)
+#   whole       "now", but all GPU code of GBGPU compiled as one file, without -rdc; three calls. Not in the usual
+#               list, because its machine code is the one of "lto"
 #   raw         one kernel, the TDI on the fly, compiled by CuPy (cupy.RawModule)
 #   raw-direct  the same without virtual methods for the amplitude and phase of the binary
 #   now-again   three calls of "now" once more at the end: what differs is noise of the machine
+# "now" has the kernels of GBGPU that take orbits and TDI by value already (since 24 December): every thread copies
+# them to its stack. So "classes" against "fewer" says whether the copies or the constant memory is faster for these,
+# and what allocating, copying and freeing costs for the others (see the calls with one source).
 # A call is timed only for the variants that can change it. FastEMRIWaveforms is not needed: the
 # EMRI calls get ready-made amplitudes and phases. All data are synthetic. BBHx is not built: none
 # of these calls uses a kernel of it.
@@ -93,9 +103,16 @@ before() {  # folder, the last commit without the changes of "fewer"
 get GPUBackendTools device-lto gbt
 get lisa-analysis-tools trial-speed-fewer lisatools-fewer
 get GBGPU trial-speed-fewer gbgpu-fewer
+get lisa-analysis-tools trial-speed-classes lisatools-classes
+get GBGPU trial-speed-classes gbgpu-classes
 before lisatools '^Build option LISATOOLS_CUDA_LTO'
 before gbgpu '^Trial: with the response of fewer evaluations'
-VARIANTS=${VARIANTS:-now lto fewer fewer-lto whole}
+VARIANTS=${VARIANTS:-now lto fewer fewer-lto classes classes-lto blocks}
+# these build GBGPU only, and use the lisatools of another variant
+uses() { case $1 in whole) echo now;; classes-lto | blocks) echo classes;; *) echo "$1";; esac; }
+for v in $VARIANTS; do
+    case " $VARIANTS " in *" $(uses $v) "*) ;; *) stop "'$v' needs '$(uses $v)' in VARIANTS";; esac
+done
 
 # ---- 3. one environment for each variant. It sees the packages of the active environment. Editable
 # installs are found through .pth files, which Python does not read for a folder that is itself named
@@ -139,16 +156,17 @@ into() {  # wheel, environments
 build gbt now gbt GBT || stop build_gbt
 into gbt $VARIANTS || stop env_now      # one .cu file: nothing to gain from the optimization across files
 for v in $VARIANTS; do
-    new=; o=; g=
-    case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=GBGPU_CUDA_LTO=ON;; whole) g=GBGPU_CUDA_WHOLE=ON;; esac
-    case $v in fewer*) new=-fewer;; esac
-    # GBGPU compiles the sources of the lisatools that is installed in its environment; the one of
-    # "whole" is the one of "now"
-    { if [ $v = whole ]; then
-          until [ -e "$L/ready_now" ] || [ -e "$L/failed_now" ]; do sleep 2; done; into lisatools-now whole
+    new=; o=; g=(); u=$(uses $v)
+    case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=(GBGPU_CUDA_LTO=ON);; whole) g=(GBGPU_CUDA_WHOLE=ON);;
+        blocks) g=(GBGPU_CUDA_LTO=ON "CMAKE_CUDA_FLAGS=-DGB_STEP_MIN_BLOCKS=4 -DGB_LOOKUP_MIN_BLOCKS=4");; esac
+    case $v in fewer*) new=-fewer;; classes* | blocks) new=-classes;; esac
+    # GBGPU compiles the sources of the lisatools that is installed in its environment
+    { if [ $v != $u ]; then
+          until [ -e "$L/ready_$u" ] || [ -e "$L/failed_$u" ]; do sleep 2; done
+          [ -e "$L/ready_$u" ] && into lisatools-$u $v
       else
           build lisatools-$v $v lisatools$new LISATOOLS $o && into lisatools-$v $v && touch "$L/ready_$v"
-      fi && build gbgpu-$v $v gbgpu$new GBGPU $g && into gbgpu-$v $v || touch "$L/failed_$v"; } & next
+      fi && build gbgpu-$v $v gbgpu$new GBGPU ${g[@]+"${g[@]}"} && into gbgpu-$v $v || touch "$L/failed_$v"; } & next
 done
 wait
 [ -e "$L/failed_now" ] && stop "build_$([ -e "$L/failed_lisatools-now" ] && echo lisatools || echo gbgpu)-now"
@@ -162,7 +180,7 @@ calls() {  # variant, environment, log, further arguments
     ${RUN_IN[@]+"${RUN_IN[@]}"} "$W/env_$env/bin/python" -W ignore "$HERE/speed_calls.py" "$v" --out "$W/results" \
         --lisatools "$S/lisatools" --packages "$W/env_$env" --backend "$BACKEND" $QUICK "$@" > "$log" 2>&1
     local code=$?
-    say "$name: exit $code, $(grep -c ' ms$' "$log") times, $((SECONDS - t)) s"; grep '^== ' "$log" >> "$OUT"
+    say "$name: exit $code, $(grep -c ' ms$' "$log") times, $((SECONDS - t)) s"; grep -E '^== |blocks/SM' "$log" | awk '!seen[$0]++' >> "$OUT"
     [ $code = 0 ] || tail -12 "$log" | cut -c1-300 >> "$OUT"
 }
 RUN_IN=()

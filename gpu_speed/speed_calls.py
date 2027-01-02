@@ -43,8 +43,9 @@ DAY = 86400.0
 #: of the compiler changes, and `whole` is about GBGPU only.
 SOURCES = ("tdi", "gb", "spline", "emri", "sobbh", "mbh")
 GB_ONLY = ("tdi", "gb")
-PARTS = {"now": SOURCES + ("noise", "extras"), "lto": SOURCES,
+PARTS = {"now": SOURCES + ("noise", "extras"), "lto": GB_ONLY,
          "fewer": SOURCES + ("noise",), "fewer-lto": SOURCES + ("noise",),
+         "classes": SOURCES, "classes-lto": GB_ONLY, "blocks": GB_ONLY,
          "whole": GB_ONLY, "now-again": GB_ONLY, "raw": ("tdi",), "raw-direct": ("tdi",)}
 #: All that `whole` and `now-again` time: enough to compare with "lto", and to see the noise of the machine.
 FEW = ("tdi, compiled function: 1024 binaries, 1024 times", "step at fixed dimension: 4096 rows",
@@ -161,6 +162,18 @@ class Run:
         (self.out / f"{self.a.variant}.json").write_text(json.dumps(self.times, indent=1))
         np.savez(self.out / f"{self.a.variant}.npz", **self.results)
 
+    def report_blocks(self, fn):
+        """Let the kernel print its registers, its shared memory and how many blocks fit on a multiprocessor."""
+        if self.xp is np or self.a.profile:
+            return
+        names = "GB_SIGHET_V5_VERBOSE", "GB_LOOKUP_VERBOSE"
+        os.environ.update(dict.fromkeys(names, "1"))
+        try:
+            fn()
+        finally:
+            for name in names:
+                del os.environ[name]
+
     def free(self):
         self.cache.clear()
         gc.collect()
@@ -275,7 +288,7 @@ class Run:
         fill = dict(waveform_kwargs={}, band_slab_Nf=tb.SLAB_W, slab_min_f=lo)
         data, scratch = (tb.SlabHolder(np.zeros((slots, 3, tb.SLAB_W, active)), invc, lo, xp=xp) for _ in range(2))
         on_lookup.fill_template(data, p0, np.arange(slots), np.full(slots, 1024), factor=+1, **fill)
-        for k, (rows, first) in enumerate(((2, 2), (8, 4)) if quick else ((256, 64), (4096, 256))):
+        for k, (rows, first) in enumerate(((1, 1), (2, 2), (8, 4)) if quick else ((1, 1), (256, 64), (4096, 256))):
             slot = np.arange(rows) % slots
             p = p0[slot].copy()
             p[:, 0] *= 1 + 0.01 * self.rng.standard_normal(rows)
@@ -290,9 +303,13 @@ class Run:
             refer(slots)
             same = lambda x: x
             self.time(f"step at fixed dimension: {rows} rows", lambda: on_sighet.get_ll(data, p, **kw), same)
+            if k == 2:
+                self.report_blocks(lambda: on_sighet.get_ll(data, p, **kw))
             on_sighet.clear_in_model()
             self.time(f"lookup likelihood: {rows} rows", lambda: on_lookup.get_ll(data, p, **kw), same)
-            if k == 0:
+            if k == 2:
+                self.report_blocks(lambda: on_lookup.get_ll(data, p, **kw))
+            if k == 1:
                 self.time(f"chunked likelihood: {rows} rows", lambda: on_chunked.get_ll(data, p, **kw), same)
                 self.time(f"swap: {rows} rows", lambda: on_lookup.get_swap_ll(
                     data, xp.asarray(p0[slot]), xp.asarray(p), phase_maximize=False, **kw), lambda r: r.ll_diff)
@@ -342,8 +359,7 @@ class Run:
     def spline(self):
         from lisatools.response.tdionfly import TDTDIonTheFly
         xp, days, t0 = self.xp, 30 * DAY, self.fixed.DATA_T0
-        for n in ((2,) if self.quick else (16, 256)):
-            N, nodes = (128, 64) if self.quick else (1024, 2048)
+        for n, N, nodes in ((1, 64, 64), (2, 128, 64)) if self.quick else ((1, 128, 2048), (16, 1024, 2048), (256, 1024, 2048)):
             tin = np.linspace(-0.01 * days, 1.01 * days, nodes)
             f = np.linspace(1e-3, 3e-3, n)[:, None]
             amp = 1e-21 * (1 + 0.1 * np.cos(2 * np.pi * tin / days)) * np.ones((n, 1))
@@ -465,8 +481,8 @@ class Run:
         before the merger, 14 days after it, on every second sample."""
         from lisatools.response.directresponse import pyResponseTDI
         xp, dt = self.xp, 20.0 if self.quick else 5.0
-        for n in ((1, 2) if self.quick else (1, 8)):
-            N = int((2 if self.quick else 104) * DAY / dt)
+        for n, days in ((1, 1), (1, 2), (2, 2)) if self.quick else ((1, 1), (1, 104), (8, 104)):
+            N = int(days * DAY / dt)
             t = np.arange(N) * dt
             x = xp.asarray(1e-21 * np.exp(2j * np.pi * (2e-4 * t + 1e-11 * t ** 2)) * np.ones((n, 1)))
             response = pyResponseTDI(sampling_frequency=1.0 / dt, num_pts=N, order=8, orbits=self.orbits,
@@ -577,6 +593,10 @@ def raw_launcher(cutils, folder, direct=False):
                        options=("-std=c++17", "-default-device", f"-I{folder}"))      # CuPy adds its CUB
     kernel = mod.get_function(KERNEL)
     print(f"CuPy compiled it in {time.perf_counter() - t:.0f} s")
+    try:
+        print(f"== {'raw-direct' if direct else 'raw'}: {kernel.attributes['num_regs']} registers a thread")
+    except Exception as e:                  # only for information
+        print(f"the registers are not known: {e!r}")
     orbits_t = np.dtype([("sc_t0", "f8"), ("sc_dt", "f8"), ("sc_N", "i4"), ("ltt_t0", "f8"), ("ltt_dt", "f8"),
                          ("ltt_N", "i4"), ("n_arr", "u8"), ("ltt_arr", "u8"), ("x_arr", "u8"), ("nlinks", "i4"),
                          ("nspacecraft", "i4"), ("armlength", "f8"), ("links", "u8"), ("sc_r", "u8"),

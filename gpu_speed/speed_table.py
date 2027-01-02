@@ -14,7 +14,9 @@ from pathlib import Path
 
 import numpy as np
 
-ORDER = ("lto", "fewer", "fewer-lto", "whole", "raw", "raw-direct")
+ORDER = ("lto", "fewer", "fewer-lto", "classes", "classes-lto", "blocks", "whole", "raw", "raw-direct")
+#: What one step adds: the second against the first.
+STEPS = (("fewer", "classes"), ("fewer-lto", "classes-lto"), ("classes-lto", "blocks"))
 #: The two calls that the fit repeats most.
 IMPORTANT = ("step at fixed dimension: 4096 rows", "lookup likelihood: 4096 rows")
 
@@ -155,6 +157,22 @@ def table(folder, collected):
         print()
     for c in small:
         print(f"{c:58s}{1e3 * now[c]['median']:10.3f} {100 * spread(now[c]):3.0f}%")
+
+    steps = [(a, b) for a, b in STEPS if a in times and b in times]
+    if steps:
+        print("\nThe later steps against the variant before them, how many times faster:")
+        print(f"{'':58s}" + "".join(f"{f'{a} -> {b}':>26s}" for a, b in steps))
+        for c in [c for calls in groups.values() for c in calls]:
+            row = f"{c:58s}"
+            for a, b in steps:
+                x, y = times[a].get(c), times[b].get(c)
+                if x is None or y is None:
+                    row += f"{'-':>26s}"
+                    continue
+                gain = x["median"] / y["median"]
+                row += f"{gain:24.2f}x" + ("~" if abs(gain - 1) <= max(spread(x) + spread(y), drift) else " ")
+            if "x" in row[58:]:
+                print(row)
 
     for v, p in profile.items():
         print(f"\nWhat the time goes into, '{v}', milliseconds per call, under the profiler:")
