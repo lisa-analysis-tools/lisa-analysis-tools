@@ -24,19 +24,35 @@
 # ROUND=2 bash gpu_check.sh WORKDIR2    does the same for the second round of changes, the branches
 # batch-2 of all five packages (faster kernels, the ends of the orbit tables, the ready-made fits),
 # without parts 7 and 8. It can follow the first check in the same session, in a second new environment.
+#
+# The GPU code is compiled for the GPU of this node only. STEP=build does part 1 alone, without a GPU: it needs
+# nvcc, the internet, and the generation of the GPU as ARCH (80 for an A100, 90 for an H100). STEP=run does
+# the rest later, with the same WORKDIR and environment, on a node with that GPU.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 for f in swap_prices.py waveform_gpu.py warm_density.py table_gpu.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
 W=${1:?usage: gpu_check.sh WORKDIR}; mkdir -p "$W" || exit 1; W=$(cd "$W" && pwd)
-[ -z "$(ls -A "$W")" ] || { echo "$W is not empty"; exit 1; }
-command -v nvidia-smi > /dev/null && command -v nvcc > /dev/null ||
-    { echo "no GPU, or no nvcc: load the CUDA module"; exit 1; }
-OUT=$W/results.txt; L=$W/logs; mkdir "$L"
+STEP=${STEP:-all}
+case $STEP in all | build | run) ;; *) echo "STEP is build, run, or not set"; exit 1;; esac
+if [ "$STEP" = run ]; then
+    [ -f "$W/built" ] || { echo "$W was not built: STEP=build first"; exit 1; }
+else
+    [ -z "$(ls -A "$W")" ] || { echo "$W is not empty"; exit 1; }
+fi
+command -v nvcc > /dev/null || { echo "no nvcc: load the CUDA module"; exit 1; }
+HERE_ARCH=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null | head -1 | tr -d '. ')
+[ "$STEP" = build ] || [ -n "$HERE_ARCH" ] || { echo "no GPU"; exit 1; }
+[ "$STEP" != build ] || [ -n "${ARCH:-$HERE_ARCH}" ] || { echo "no GPU here: say which one it is for, for example ARCH=80 for an A100"; exit 1; }
+OUT=$W/results.txt; L=$W/logs; mkdir -p "$L"
 say() { echo "== $(date +%H:%M) $*" | tee -a "$OUT"; }
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg
 unset PYTHONPATH GF_MOVE_TIMING XLA_PYTHON_CLIENT_PREALLOCATE XLA_PYTHON_CLIENT_MEM_FRACTION
 python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' || { echo "Python 3.12 is needed"; exit 1; }
-python -c 'import lisatools' 2> /dev/null && { echo "lisatools is installed here already: use a new environment"; exit 1; }
+if [ "$STEP" != run ]; then
+    python -c 'import lisatools' 2> /dev/null && { echo "lisatools is installed here already: use a new environment"; exit 1; }
+else
+    python -c 'import lisatools' 2> /dev/null || { echo "lisatools is not installed here: activate the environment of STEP=build"; exit 1; }
+fi
 
 # ---- 1. the open branches of every package, under the names that install.sh checks out
 get() {  # repository, branch, folder, name
@@ -49,15 +65,23 @@ case "${ROUND:-1}" in
     2) gbt=batch-2; eryn=batch-2; lat=batch-2; bbhx=batch-2; gbgpu=batch-2;;
     *) echo "ROUND is 1 or 2"; exit 1;;
 esac
+CUDA=$(nvcc --version | sed -n 's/.*release \([0-9]*\)\..*/\1/p')
+if [ "$STEP" != run ]; then
 say "round ${ROUND:-1}"
 get GPUBackendTools $gbt GPUBackendTools spline
 get Eryn $eryn Eryn dev
 get lisa-analysis-tools $lat LISAanalysistools dev
 get BBHx $bbhx BBHx dev
 get GBGPU $gbgpu GBGPU dev
-say "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | head -1)"
-CUDA=$(nvcc --version | sed -n 's/.*release \([0-9]*\)\..*/\1/p')
 say "nvcc $(nvcc --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')"
+# only for the GPU of this check. By itself lisatools compiles for five generations of GPUs, which takes several times longer
+A=${ARCH:-$HERE_ARCH}
+if nvcc --list-gpu-arch 2> /dev/null | grep -qx "compute_$A"; then
+    export CMAKE_ARGS="${CMAKE_ARGS:-} -DGBT_CUDA_ARCH=$A -DLISATOOLS_CUDA_ARCH=$A -DBBHX_CUDA_ARCH=$A -DGBGPU_CUDA_ARCH=$A"
+    say "compiled for the GPU generation $A only"
+else
+    say "this nvcc does not know the GPU generation $A: compiled for the usual ones"
+fi
 
 # GIT_PULL=0 keeps the clones where they are. EMRIs are not part of this check: few3_check.sh.
 ( cd "$W/LISAanalysistools" && GIT_PULL=0 SKIP_FEW=1 bash install.sh &&
@@ -65,6 +89,11 @@ say "nvcc $(nvcc --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')"
 code=$?; say "install: exit $code"
 [ $code = 0 ] || { tail -30 "$L/install.log" >> "$OUT"; say "stopped"; exit 1; }
 python -m pip install mpi4py > "$L/mpi4py.log" 2>&1 || say "mpi4py could not be installed; some tests will fail"
+echo "$A" > "$W/built"
+[ "$STEP" != build ] || { say "built for $A. Next, on a node with this GPU: STEP=run, the same WORKDIR and environment"; exit 0; }
+fi
+say "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | head -1)"
+[ "$(cat "$W/built")" = "$HERE_ARCH" ] || say "built for the GPU generation $(cat "$W/built"), this one is $HERE_ARCH"
 # JAX with the CUDA of the module, as the long runs have it; otherwise with a CUDA of its own
 V=$(python -c 'import jax; print(jax.__version__)')
 for kind in "cuda${CUDA}_local" "cuda${CUDA}"; do
