@@ -120,7 +120,9 @@ class CompleteTest(unittest.TestCase):
                 if re.match(r"(_?os\.)?environ(\.get\(|\[)", read.call) and not read.file.startswith(env_reads.GENERATED)]
         written = {"MOJITO_INFO_PATH", "GF_MONITOR_ADD_INFO", "CUDA_VISIBLE_DEVICES", "XLA_PYTHON_CLIENT_MEM_FRACTION",
                    "NUM_ITERATIONS"}
-        self.assertEqual([p for p in past if not any(name in p for name in written) or ".get(" in p], [],
+        past = [p for p in past if not any(name in p for name in written) or ".get(" in p]
+        # the page of a run sets the style of its plots before it imports anything of lisatools
+        self.assertEqual([p for p in past if "GF_MONITOR_USETEX" not in p], [],
                          "use read_env of lisatools.utils.env_register")
 
     def test_the_page_is_new(self):

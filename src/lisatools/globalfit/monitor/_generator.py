@@ -46,8 +46,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from lisatools.utils.env_register import read_env
-
 
 # KEPT HERE, NOT IMPORTED FROM ._logs -- and that is load-bearing.
 #
@@ -166,7 +164,9 @@ CYAN, AMBER, GREEN, RED, VIOLET = "#4FD8EB", "#F5A623", "#58C48A", "#E5484D", "#
 # figures: far slower, and a hard failure on any box without a TeX
 # distribution -- which is most cluster nodes and every fresh container.
 # Set GF_MONITOR_USETEX=1 to opt back in (real LaTeX must be installed).
-_USETEX = read_env("GF_MONITOR_USETEX") not in ("0", "", "false", "no")
+# Read without lisatools.utils.env_register: nothing of the package may be
+# imported before the rcParams below (see discover_run_logs).
+_USETEX = os.environ.get("GF_MONITOR_USETEX", "0") not in ("0", "", "false", "no")
 plt.rcParams.update({
     "figure.facecolor": PANEL, "axes.facecolor": PANEL, "savefig.facecolor": PANEL,
     "axes.edgecolor": LINE, "axes.labelcolor": FG, "text.color": FG,
@@ -176,6 +176,8 @@ plt.rcParams.update({
     "legend.frameon": False, "figure.dpi": 110,
     "text.usetex": _USETEX,
 })
+
+from lisatools.utils.env_register import read_env  # noqa: E402
 
 # ---- one colour per cold walker (user request 2026-10-12) ------------------
 # "Adjust the logL and leaf plots over iteration from min-max-mean to all 4

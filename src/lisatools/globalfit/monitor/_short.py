@@ -247,6 +247,7 @@ def _generator_functions(ns: dict, names=GEN_HELPERS, consts=None) -> dict:
             f"_generator.py no longer defines {missing} at top level; the "
             "short page reuses them by name")
     ns.setdefault("re", re)
+    ns.setdefault("read_env", read_env)
     exec(compile(ast.Module(body=lits + defs, type_ignores=[]), path, "exec"), ns)  # noqa: S102
     return ns
 
