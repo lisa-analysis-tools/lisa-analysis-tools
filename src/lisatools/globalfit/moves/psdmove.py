@@ -96,6 +96,7 @@ from ...utils.utility import asnumpy
 from ..state import GFState
 from .globalfitmove import GlobalFitMove
 from .walkerfanout import WalkerFanoutMixin, pooled_ladder_step
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -544,7 +545,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         # walker-independent pieces (instrument bases handles, modulation
         # matrices, extra-component covariances) — built once per device and
         # persisted for the run (allocate-once rule); dropped from pickles.
-        self.psd_batch = bool(int(os.environ.get("PSD_BATCH", "1")))
+        self.psd_batch = bool(int(read_env("PSD_BATCH")))
         self._batch_runtime = {}
         self._batch_route_state = None  # lazily resolved: True/False
         self._batch_route_reason = None
@@ -571,17 +572,17 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             prefixes = ("PSD",)
         self._debug_prefix = prefixes[0]
 
-        def _opt(name, default):
+        def _opt_env(name, default):
             for p in prefixes:
-                v = os.environ.get(f"{p}_{name}")
+                v = read_env(name, None, of=p)
                 if v not in (None, ""):
                     return v
             return default
 
-        self.debug = bool(int(_opt("DEBUG", "0")))
-        self.debug_plot_dir = _opt("DEBUG_DIR", f"./gf_output/{sampled[0]}_debug/")
-        self.debug_plot_walker = int(_opt("DEBUG_PLOT_WALKER", "0"))
-        self.debug_every = max(1, int(_opt("DEBUG_EVERY", "1")))
+        self.debug = bool(int(_opt_env("{BRANCH}_DEBUG", "0")))
+        self.debug_plot_dir = _opt_env("{BRANCH}_DEBUG_DIR", f"./gf_output/{sampled[0]}_debug/")
+        self.debug_plot_walker = int(_opt_env("{BRANCH}_DEBUG_PLOT_WALKER", "0"))
+        self.debug_every = max(1, int(_opt_env("{BRANCH}_DEBUG_EVERY", "1")))
         self._debug_step = 0
         self._debug_walker_params = None
         if self.debug:
@@ -3382,9 +3383,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         """
         val = getattr(self, "eigen_table_scope", None)
         if val is None:
-            val = os.environ.get(f"{self._debug_prefix}_EIGEN_SCOPE", None)
-        if val is None:
-            return "cold_per_walker"
+            val = read_env("{BRANCH}_EIGEN_SCOPE", "cold_per_walker", of=self._debug_prefix)
         val = str(val).strip().lower()
         if val not in ("cold_per_walker", "per_temp"):
             logger.warning(
@@ -3405,9 +3404,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         bare cold sigma, which is what ``AddRemove``'s ``walker_max`` scope
         still does (tracked separately).
         """
-        raw = os.environ.get(f"{self._debug_prefix}_EIGEN_TEMPER_SIGMAS")
-        if raw is None:
-            return True
+        raw = read_env("{BRANCH}_EIGEN_TEMPER_SIGMAS", of=self._debug_prefix)
         return str(raw).strip().lower() not in ("0", "false", "no", "")
 
     def _eigen_info(self, branch):
@@ -3425,7 +3422,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         if isinstance(val, dict):
             val = val.get(branch)
         if val is None:
-            val = os.environ.get(f"{str(branch).upper()}_EIGEN_INFO") or "ll"
+            val = read_env("{BRANCH}_EIGEN_INFO", "ll", of=str(branch).upper()) or "ll"
         return eigen_info_route(val)
 
     def _refresh_eigen_tables(self, tmp_branches_coords):

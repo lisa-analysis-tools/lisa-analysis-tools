@@ -87,6 +87,7 @@ except (ImportError, ModuleNotFoundError):
     import numpy as xp
     _xp_is_cupy = False
 import numpy as np
+from ...utils.env_register import default_of, read_env
 
 
 def _free_pool() -> None:
@@ -100,22 +101,22 @@ def _free_pool() -> None:
 #: in-model repeats (first "every 200 proposals for a source (which includes
 #: the 25 repeats so 8 iterations)", then "every 5 iterations during the
 #: search stages rather than 8", both 2026-10-14)
-COLD_TO_HOT_EVERY_DEFAULT = 125
+COLD_TO_HOT_EVERY_DEFAULT = default_of("{BRANCH}_COLD_TO_HOT_EVERY")
 #: stage kinds the rotation runs in: every search kind, never PE
 COLD_TO_HOT_STAGE_KINDS = ("search", "rj")
 
 # ---- safety cap of the eigen step-scale adaptation (ruling 2026-10-15) -------
 #: default {BRANCH}_EIGEN_ADAPT_MAX_FACTOR: the adapted sigma never exceeds 100x
 #: the information-matrix sigma. Inert unless {BRANCH}_EIGEN_AXIS_ADAPT is on.
-EIGEN_ADAPT_MAX_FACTOR_DEFAULT = 100.0
+EIGEN_ADAPT_MAX_FACTOR_DEFAULT = default_of("{BRANCH}_EIGEN_ADAPT_MAX_FACTOR")
 
 # ---- per-axis acceptance accounting + controller (ruling 2026-10-18) ---------
 #: {BRANCH}_EIGEN_AXIS_ACC_MIN / _MAX / _FACTOR defaults: an axis whose cold
 #: acceptance over a refresh window falls below MIN has its step divided by
 #: FACTOR, one above MAX multiplied by it (docs/emri-sampling-audit.md, B2)
-EIGEN_AXIS_ACC_MIN_DEFAULT = 0.1
-EIGEN_AXIS_ACC_MAX_DEFAULT = 0.5
-EIGEN_AXIS_ACC_FACTOR_DEFAULT = 2.0
+EIGEN_AXIS_ACC_MIN_DEFAULT = default_of("{BRANCH}_EIGEN_AXIS_ACC_MIN")
+EIGEN_AXIS_ACC_MAX_DEFAULT = default_of("{BRANCH}_EIGEN_AXIS_ACC_MAX")
+EIGEN_AXIS_ACC_FACTOR_DEFAULT = default_of("{BRANCH}_EIGEN_AXIS_ACC_FACTOR")
 #: cold proposals an axis needs before the controller judges it; fewer carry
 #: over to the next window (one window at 10 visits x 25 repeats x 1 cold
 #: rung x 1/12 of the axis draws is ~20 per axis)
@@ -947,22 +948,14 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_EIGEN_REFRESH`` env > 10 proposals."""
         val = getattr(self, "eigen_refresh_every", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_REFRESH", None
-            )
-        if val is None:
-            val = 10
+            val = read_env("{BRANCH}_EIGEN_REFRESH", of=str(self.branch_name).upper())
         return max(1, int(val))
 
     def _eigen_eps_rel(self):
         """kwarg > ``{BRANCH}_EIGEN_EPS_REL`` env > 1e-4 of the prior box."""
         val = getattr(self, "eigen_eps_rel", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_EPS_REL", None
-            )
-        if val is None:
-            val = 1e-4
+            val = read_env("{BRANCH}_EIGEN_EPS_REL", of=str(self.branch_name).upper())
         return float(val)
 
     def _eigen_info(self):
@@ -986,7 +979,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_info", None)
         if val is None:
-            val = os.environ.get(f"{str(self.branch_name).upper()}_EIGEN_INFO") or "ll"
+            val = read_env("{BRANCH}_EIGEN_INFO", "ll", of=str(self.branch_name).upper()) or "ll"
         return eigen_refresh.eigen_info_route(val)
 
     def _eigen_scope(self):
@@ -1000,11 +993,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_table_scope", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_SCOPE", None
-            )
-        if val is None:
-            return "walker_max"
+            val = read_env("{BRANCH}_EIGEN_SCOPE", "walker_max", of=str(self.branch_name).upper())
         val = str(val).strip().lower()
         if val not in ("per_walker", "walker_max"):
             eigen_refresh.logger.warning(
@@ -1035,7 +1024,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "proposal_frame", None)
         if val is None:
-            val = os.environ.get(f"{str(self.branch_name).upper()}_PROPOSAL_FRAME", None)
+            val = read_env("{BRANCH}_PROPOSAL_FRAME", "sampling", of=str(self.branch_name).upper())
         if val is None or (isinstance(val, str) and not val.strip()):
             return "sampling"
         frame = str(val).strip().lower()
@@ -1235,15 +1224,14 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
     # ------------------------------------------------------------------
 
     def _eigen_switch(self, attr, knob):
-        """Attribute ``attr`` > ``{BRANCH}_<knob>`` env > ``False``.
+        """Attribute ``attr`` > the variable ``knob`` of this branch > ``False``.
 
         Strings take 1/0, true/false, yes/no, on/off (case-insensitive);
         anything else is off.
         """
         val = getattr(self, attr, None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_{knob}", None)
+            val = read_env(knob, None, of=str(self.branch_name).upper())
         if val is None:
             return False
         if isinstance(val, str):
@@ -1256,7 +1244,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         Strings take 1/0, true/false, yes/no, on/off (case-insensitive);
         anything else is off.
         """
-        return self._eigen_switch("eigen_axis_adapt", "EIGEN_AXIS_ADAPT")
+        return self._eigen_switch("eigen_axis_adapt", "{BRANCH}_EIGEN_AXIS_ADAPT")
 
     def _eigen_adapt_pool(self):
         """kwarg > ``{BRANCH}_EIGEN_ADAPT_POOL`` env > ``False``.
@@ -1265,7 +1253,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         under the walker-block fan-out (:meth:`_note_eigen_pool_sample`).
         Acts only together with :meth:`_eigen_axis_adapt`.
         """
-        return self._eigen_switch("eigen_adapt_pool", "EIGEN_ADAPT_POOL")
+        return self._eigen_switch("eigen_adapt_pool", "{BRANCH}_EIGEN_ADAPT_POOL")
 
     def _eigen_temper_sigmas(self):
         """kwarg > ``{BRANCH}_EIGEN_TEMPER_SIGMAS`` env > ``False``.
@@ -1273,15 +1261,14 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         Step rung ``k`` with ``sigma / sqrt(beta_k)``
         (:meth:`_eigen_visit_rung_scale`).
         """
-        return self._eigen_switch("eigen_temper_sigmas", "EIGEN_TEMPER_SIGMAS")
+        return self._eigen_switch("eigen_temper_sigmas", "{BRANCH}_EIGEN_TEMPER_SIGMAS")
 
     def _eigen_adapt_visits(self):
         """kwarg > ``{BRANCH}_EIGEN_ADAPT_VISITS`` env > 50 (ring length K)."""
         val = getattr(self, "eigen_adapt_visits", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_ADAPT_VISITS", None)
-        return max(1, int(val)) if val is not None else 50
+            val = read_env("{BRANCH}_EIGEN_ADAPT_VISITS", of=str(self.branch_name).upper())
+        return max(1, int(val))
 
     def _eigen_adapt_max_factor(self):
         """kwarg > ``{BRANCH}_EIGEN_ADAPT_MAX_FACTOR`` env > 100; ``None`` = no cap.
@@ -1292,8 +1279,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_adapt_max_factor", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_ADAPT_MAX_FACTOR", None)
+            val = read_env("{BRANCH}_EIGEN_ADAPT_MAX_FACTOR", None, of=str(self.branch_name).upper())
             if isinstance(val, str) and not val.strip():
                 val = None
         if val is None:
@@ -1315,9 +1301,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_EIGEN_ADAPT_MIN_VISITS`` env > 10."""
         val = getattr(self, "eigen_adapt_min_visits", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_ADAPT_MIN_VISITS", None)
-        return max(1, int(val)) if val is not None else 10
+            val = read_env("{BRANCH}_EIGEN_ADAPT_MIN_VISITS", of=str(self.branch_name).upper())
+        return max(1, int(val))
 
     def _eigen_fisher_dict(self):
         """``{leaf: information-matrix sigmas}``, the adaptation's floor (created on first use)."""
@@ -1923,14 +1908,14 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         return moves
 
     def _eigen_float_knob(self, attr, knob, default):
-        """Attribute ``attr`` > ``{BRANCH}_<knob>`` env > ``default`` (a float).
+        """Attribute ``attr`` > the variable ``knob`` of this branch > ``default`` (a float).
 
         An empty env value counts as unset; an unreadable one warns once per
         knob and keeps the default.
         """
         val = getattr(self, attr, None)
         if val is None:
-            val = os.environ.get(f"{str(self.branch_name).upper()}_{knob}", None)
+            val = read_env(knob, None, of=str(self.branch_name).upper())
             if isinstance(val, str) and not val.strip():
                 val = None
         if val is None:
@@ -1949,20 +1934,20 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
 
     def _eigen_axis_acc_log(self):
         """kwarg > ``{BRANCH}_EIGEN_AXIS_ACC_LOG`` env > ``False``."""
-        return self._eigen_switch("eigen_axis_acc_log", "EIGEN_AXIS_ACC_LOG")
+        return self._eigen_switch("eigen_axis_acc_log", "{BRANCH}_EIGEN_AXIS_ACC_LOG")
 
     def _eigen_axis_acc_tune(self):
         """kwarg > ``{BRANCH}_EIGEN_AXIS_ACC_TUNE`` env > ``False``."""
-        return self._eigen_switch("eigen_axis_acc_tune", "EIGEN_AXIS_ACC_TUNE")
+        return self._eigen_switch("eigen_axis_acc_tune", "{BRANCH}_EIGEN_AXIS_ACC_TUNE")
 
     def _eigen_axis_acc_bounds(self):
         """``(acc_min, acc_max, factor)``; an inconsistent set warns once and
         falls back to the defaults (0.1, 0.5, 2)."""
-        lo = self._eigen_float_knob("eigen_axis_acc_min", "EIGEN_AXIS_ACC_MIN",
+        lo = self._eigen_float_knob("eigen_axis_acc_min", "{BRANCH}_EIGEN_AXIS_ACC_MIN",
                                     EIGEN_AXIS_ACC_MIN_DEFAULT)
-        hi = self._eigen_float_knob("eigen_axis_acc_max", "EIGEN_AXIS_ACC_MAX",
+        hi = self._eigen_float_knob("eigen_axis_acc_max", "{BRANCH}_EIGEN_AXIS_ACC_MAX",
                                     EIGEN_AXIS_ACC_MAX_DEFAULT)
-        f = self._eigen_float_knob("eigen_axis_acc_factor", "EIGEN_AXIS_ACC_FACTOR",
+        f = self._eigen_float_knob("eigen_axis_acc_factor", "{BRANCH}_EIGEN_AXIS_ACC_FACTOR",
                                    EIGEN_AXIS_ACC_FACTOR_DEFAULT)
         if not (0.0 <= lo < hi <= 1.0 and f > 1.0 and np.isfinite(f)):
             if not getattr(self, "_eigen_acc_bounds_warned", False):
@@ -2908,8 +2893,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_gram_eps_rel", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_GRAM_EPS_REL", None)
+            val = read_env("{BRANCH}_EIGEN_GRAM_EPS_REL", of=str(self.branch_name).upper())
         return float(val) if val is not None else float(self._eigen_eps_rel())
 
     def _gram_target(self):
@@ -2927,8 +2911,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_gram_target", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_GRAM_TARGET", "1e-3")
+            val = read_env("{BRANCH}_EIGEN_GRAM_TARGET", of=str(self.branch_name).upper())
         return float(val)
 
     def _gram_info(self, x0, walker, widths, return_steps=False, frame=None):
@@ -3431,49 +3414,38 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         p = str(self.branch_name).upper()
         self._dbg_prefix = p
-        self.debug = bool(int(os.environ.get(f"{p}_DEBUG", "0")))
-        self.debug_plot_dir = os.environ.get(
-            f"{p}_DEBUG_DIR", f"./gf_output/{self.branch_name}_debug/"
-        )
-        self.debug_plot_walker = int(os.environ.get(f"{p}_DEBUG_PLOT_WALKER", "0"))
-        _leaf = os.environ.get(f"{p}_DEBUG_PLOT_LEAF")
+        self.debug = bool(int(read_env("{BRANCH}_DEBUG", of=p)))
+        self.debug_plot_dir = read_env("{BRANCH}_DEBUG_DIR", f"./gf_output/{self.branch_name}_debug/", of=p)
+        self.debug_plot_walker = int(read_env("{BRANCH}_DEBUG_PLOT_WALKER", of=p))
+        _leaf = read_env("{BRANCH}_DEBUG_PLOT_LEAF", of=p)
         self.debug_plot_leaf = int(_leaf) if _leaf not in (None, "") else None
-        self.debug_every = max(1, int(os.environ.get(f"{p}_DEBUG_EVERY", "1")))
+        self.debug_every = max(1, int(read_env("{BRANCH}_DEBUG_EVERY", of=p)))
         # prev_logl consistency check (DEFAULT ON): cross-check the move's
         # scoring path (compute_like — the DCGA/GPU path when active) against
         # the per-container ACS path at the current-state points each leaf
         # visit. "0" disables, "1" warns (default), "strict" raises. Costs one
         # extra ntemps*nwalkers likelihood batch per leaf per propose.
-        self.check_ll_mode = (
-            os.environ.get(f"{p}_CHECK_LL")
-            or os.environ.get("ADDREMOVE_CHECK_LL", "1")
-        ).strip().lower()
+        self.check_ll_mode = (read_env("{BRANCH}_CHECK_LL", of=p) or read_env("ADDREMOVE_CHECK_LL")).strip().lower()
         # ``{BRANCH}_CHECK_LL_EVERY`` wins when set; otherwise the class
         # default (every visit here; subclasses whose cross-check is a costly
         # slow-path rebuild override ``_check_ll_every_default``).
-        self.check_ll_every = max(
-            1, int(os.environ.get(f"{p}_CHECK_LL_EVERY") or self._check_ll_every_default)
-        )
+        self.check_ll_every = max(1, int(read_env("{BRANCH}_CHECK_LL_EVERY", of=p) or self._check_ll_every_default))
         # Per-leaf cold-chain <d|h>/<h|h> sub-state record. On the slow
         # container path it costs one EXTRA nwalkers waveform batch per
         # leaf per iteration, so it defaults OFF here; fast-kernel
         # subclasses flip ``_record_dh_default`` (their record is one
         # cheap vectorized call). ``{BRANCH}_RECORD_DH`` overrides either
         # way; when off the sub-state d_h/h_h stay NaN.
-        self.record_inner_products = bool(int(
-            os.environ.get(f"{p}_RECORD_DH", self._record_dh_default)
-        ))
+        self.record_inner_products = bool(int(read_env("{BRANCH}_RECORD_DH", self._record_dh_default, of=p)))
         # Tempering diagnostics: {BRANCH}_SWAP_DEBUG=1 logs one [SWAP_DBG]
         # line per repeat (cold-chain lnL before/after the temperature swap,
         # inner acceptance, per-rung swap counts, fancy flag).
-        self.swap_debug = bool(int(os.environ.get(f"{p}_SWAP_DEBUG", "0")))
+        self.swap_debug = bool(int(read_env("{BRANCH}_SWAP_DEBUG", of=p)))
         # {BRANCH}_PERMUTE_EVERY overrides the ctor permute_every (a
         # CADENCE in proposes since 2026-08-27; 1 = every propose); <= 0
         # DISABLES the walker-permuting (fancy) swap entirely — the A/B
         # lever for isolating fancy-swap pathologies.
-        _pe_env = os.environ.get(f"{p}_PERMUTE_EVERY") or os.environ.get(
-            "ADDREMOVE_PERMUTE_EVERY"
-        )
+        _pe_env = read_env("{BRANCH}_PERMUTE_EVERY", of=p) or read_env("ADDREMOVE_PERMUTE_EVERY")
         if _pe_env is not None:
             self.permute_every = int(_pe_env)
             logger.info(
@@ -3483,7 +3455,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         # Colour scale keyed to the RESIDUAL (where the other sources are
         # already subtracted) and log10 by default, so this source stays
         # visible even in a crowded band. {P}_DEBUG_LOG=0 -> linear.
-        self.debug_log = bool(int(os.environ.get(f"{p}_DEBUG_LOG", "1")))
+        self.debug_log = bool(int(read_env("{BRANCH}_DEBUG_LOG", of=p)))
         self._dbg_plot_counter = 0
         self._dbg_step = 0
         if self.debug:
@@ -4260,9 +4232,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_COLD_TO_HOT_EVERY`` env > 125 proposals (<= 0 = off)."""
         val = getattr(self, "cold_to_hot_every", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_COLD_TO_HOT_EVERY", None
-            )
+            val = read_env("{BRANCH}_COLD_TO_HOT_EVERY", None, of=str(self.branch_name).upper())
         if val is None or (isinstance(val, str) and not val.strip()):
             val = COLD_TO_HOT_EVERY_DEFAULT
         return int(val)
@@ -4372,19 +4342,19 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_LADDER_TOP_SNR`` env > 0 (off); on/true/yes = 2.0."""
         val = getattr(self, "ladder_top_snr", None)
         if val is None:
-            val = os.environ.get(f"{str(self.branch_name).upper()}_LADDER_TOP_SNR", None)
+            val = read_env("{BRANCH}_LADDER_TOP_SNR", None, of=str(self.branch_name).upper())
         return top_snr_value(val)
 
     def _ladder_tmax_min(self) -> float:
         """kwarg > ``{BRANCH}_LADDER_TMAX_MIN`` env > 4 (the floor of a leaf's T_max)."""
-        return self._eigen_float_knob("ladder_tmax_min", "LADDER_TMAX_MIN",
+        return self._eigen_float_knob("ladder_tmax_min", "{BRANCH}_LADDER_TMAX_MIN",
                                       LADDER_TMAX_MIN_DEFAULT)
 
     def _ladder_tmax_ceiling(self, ntemps) -> float:
         """kwarg > ``{BRANCH}_LADDER_TMAX`` env > the uncapped make_ladder top."""
         val = getattr(self, "ladder_tmax", None)
         if val is None:
-            env = os.environ.get(f"{str(self.branch_name).upper()}_LADDER_TMAX", None)
+            env = read_env("{BRANCH}_LADDER_TMAX", None, of=str(self.branch_name).upper())
             val = None if (env is None or not env.strip()) else float(env)
         return ceiling_tmax(self.ndim, ntemps, val)
 
@@ -4392,15 +4362,14 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_LADDER_TOP_SNR_REFRESH`` env > 0 (never), in proposes."""
         val = getattr(self, "ladder_top_snr_refresh", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_LADDER_TOP_SNR_REFRESH", None)
+            val = read_env("{BRANCH}_LADDER_TOP_SNR_REFRESH", None, of=str(self.branch_name).upper())
         if val is None or (isinstance(val, str) and not val.strip()):
             return 0
         return max(0, int(val))
 
     def _ladder_top_snr_refresh_pe(self) -> bool:
         """kwarg > ``{BRANCH}_LADDER_TOP_SNR_REFRESH_PE`` env > off."""
-        return self._eigen_switch("ladder_top_snr_refresh_pe", "LADDER_TOP_SNR_REFRESH_PE")
+        return self._eigen_switch("ladder_top_snr_refresh_pe", "{BRANCH}_LADDER_TOP_SNR_REFRESH_PE")
 
     def _maybe_update_snr_ladders(self, state):
         """Build / refresh SNR-keyed per-leaf ladders BETWEEN proposes (head side).
@@ -4601,9 +4570,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """kwarg > ``{BRANCH}_LADDER_REANCHOR_NATS`` env > 200 nats (<= 0 = off)."""
         val = getattr(self, "ladder_reanchor_nats", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_LADDER_REANCHOR_NATS", None
-            )
+            val = read_env("{BRANCH}_LADDER_REANCHOR_NATS", "200", of=str(self.branch_name).upper())
         if val is None or (isinstance(val, str) and not val.strip()):
             val = 200.0
         return float(val)
@@ -5035,8 +5002,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             list[np.ndarray]: Boolean ``(ntemps, nwalkers)`` row masks that
             partition the ensemble.
         """
-        if (isinstance(move_here, StretchMove)
-                or os.environ.get("SOBBH_SINGLE_CALL", "1").strip() != "1"):
+        if (isinstance(move_here, StretchMove) or read_env("SOBBH_SINGLE_CALL").strip() != "1"):
             inds = self.get_split_inds()
             return [inds == split for split in range(self.nsplits)]
         return [np.ones((self.ntemps, self.nwalkers), dtype=bool)]
@@ -5799,7 +5765,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                     float(np.max(_delta) - np.min(_delta)),
                 )
 
-            if os.environ.get("ADDREMOVE_ROUNDTRIP"):
+            if read_env("ADDREMOVE_ROUNDTRIP"):
                 _rc = np.asarray(removal_coords)[_dbg_w]
                 _ac = np.asarray(add_coords)[_dbg_w]
                 _same = bool(np.allclose(_rc, _ac))

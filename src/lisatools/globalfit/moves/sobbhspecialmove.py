@@ -57,13 +57,13 @@ tolerance knob ``SOBBH_CHECK_LL_TOL``.
 """
 
 import logging
-import os
 import time
 
 import numpy as np
 
 from ...utils.utility import asnumpy
 from .addremovemove import ResidualAddOneRemoveOneMove
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -218,9 +218,7 @@ class SOBBHChunkedLikeMove(ResidualAddOneRemoveOneMove):
         # fast-vs-slow tolerance for the overridden _verify_prev_logl
         # (chunked-heterodyne truncation error scales with in-band SNR^2;
         # tighten after the P1.4 A/B numbers are recorded)
-        self.check_ll_tol = float(
-            os.environ.get(f"{self._dbg_prefix}_CHECK_LL_TOL", "0.5")
-        )
+        self.check_ll_tol = float(read_env("{BRANCH}_CHECK_LL_TOL", "0.5", of=self._dbg_prefix))
 
     # ------------------------------------------------------------------
     # basis shim
@@ -739,7 +737,7 @@ class SOBBHChunkedLikeMove(ResidualAddOneRemoveOneMove):
         not the exact generator.
         """
         _what = "EXPOSE (r += h)" if sign > 0 else "FOLD-BACK (r -= h)"
-        if os.environ.get("SOBBH_CHUNKED_FILL", "1").strip() != "1":
+        if read_env("SOBBH_CHUNKED_FILL").strip() != "1":
             # Say so: this path costs ~32 s PER ROW on the 6-mo grid, and a
             # silent slow path is what made jobs 364/370 un-diagnosable.
             logger.info(
