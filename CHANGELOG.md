@@ -78,8 +78,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   walkers describe the same sky? (#128)
 - `run.convergence()`, and `lisatools_store my_run.h5 --convergence`: for every parameter the mean and the
   width of each walker, R-hat, and the number of independent samples. It says when there are too few to tell.
+  (#178)
 - `run.to_xarray()` and `run.to_arviz()` give the samples to xarray and to ArviZ (version 1 or newer). They
-  need the new extra `arviz`.
+  need the new extra `arviz`. (#178)
 - The store of a large fit keeps every 10th row of the hot temperatures, which are most of it, and the latest. It gets
   about five times smaller. The cold chain has every row, and the run can be continued at any time.
   `general.hot_rows_every = 1` keeps every row. (#127)
