@@ -215,14 +215,14 @@ Check of noise_only_lite: 1 process, 4 walkers, 1000 iterations
                             the data, waveforms and tables.
   ok          build         SyntheticNoiseProcessingStep loaded 11.4 days of data (0 s)
   ok          start         log-likelihood of the walkers: 2093441.0 to 2129419.4
-  ok          operators     two iterations of noise_pe
+  ok          operators     one or two iterations of noise_pe
   ok          residuals     after every operator they are the data minus the templates of the parameters
 
   stage            operator                 runs per row     first     later
   noise_pe         psd_pe                              1    0.21 s    0.16 s
                    galfor_pe                           1    0.25 s    0.11 s
   A row of noise_pe takes about 0.27 s
-  For 1000 iterations: about 4.5 min
+  1000 iterations at the pace of noise_pe: about 4.5 min
   The store grows by about 4.92 kB with every row: 4.92 MB for 1000, and a copy of the same size. Free: 5.54 GB
   Highest memory of a process: 318 MB
 
@@ -236,7 +236,8 @@ This fit can run. (3 s)
 - **`not checked`**: the line says why. It has not been passed.
 - **The times** are those of a single iteration, without saving and plots, so they are rough. The first iteration also
   compiles code and builds tables. If it took less than a minute, there is a second one, which counts. Of a search one round
-  is run, and the table says how many there can be for a row.
+  is run, and the table says how many there can be for a row. The whole time is that of the last stage, where a long run
+  stays.
 - **`residuals`**: after every operator, each walker's residual is compared with the data minus the templates of its
   parameters. That is the mistake that an operator of your own makes most easily. To test one without a fit around it, see
   [Check your plug-in](check_your_plugin.md).

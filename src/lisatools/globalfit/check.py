@@ -186,7 +186,7 @@ class _Check:
         self.looks: typing.List[_Look] = []
         self.loops: typing.Dict[str, typing.Optional[int]] = {}
         self.seconds: typing.Dict[str, typing.List[dict]] = {}
-        self.found: typing.List[tuple] = []  # of this rank, during the trial: (check, status, text, details)
+        self.found: typing.List[tuple] = []     # during the trial, by this rank: name, status, text, details
         self.gpu = None
 
     # -- the steps, one after the other --------------------------------------------
@@ -241,7 +241,11 @@ class _Check:
                 self.add("start, operators", [[("not checked", "the build failed")]])
                 return
             self.go()
-        self.share_what_was_found()
+        for line in self.comm.bcast(self.found, root=0):
+            if self.rank != 0:      # the head has done it
+                self.put(*line)
+        if self.report.failed() == ["start"]:
+            self.add("operators", [[("not checked", "the start failed")]])
         self.peaks = self.comm.allgather((_rss_mb() * 2**20, self.gpu.stop()))
         if not self.report.failed():
             self.step("operators", self.summarize, head=True)
@@ -278,14 +282,17 @@ class _Check:
         for rank, lines in enumerate(answers):
             for status, text, *details in lines:
                 if status != "ok" or rank == 0:
-                    who.setdefault((status, text), []).append(rank)
-                if status == "FAILED" and details and not self.report.details:
-                    self.report.details = details[0]
-        for (status, text), ranks in who.items():
+                    who.setdefault((status, text), ("".join(details), []))[1].append(rank)
+        for (status, text), (details, ranks) in who.items():
             if name_the_ranks and status != "ok" and len(ranks) < len(answers):
                 text = f"rank{_s(ranks)} {_list(ranks)}: {text}"
-            self.report._add(name, status, text)
-            self.say(self.report._show(self.report.findings[-1]))
+            self.put(name, status, text, details)
+
+    def put(self, name, status, text, details=""):
+        """Put a line into the report. The head says it."""
+        self.report._add(name, status, text)
+        self.report.details = self.report.details or details
+        self.say(self.report._show(self.report.findings[-1]))
 
     def say(self, text):
         if self.rank == 0 and self.show is not None:
@@ -607,7 +614,7 @@ class _Check:
         except FakeAbort:
             raise
         except Exception as error:  # noqa: BLE001
-            self.found.append(self.what_failed(run, error, traceback.format_exc()))
+            self.find(*self.what_failed(run, error, traceback.format_exc()))
             if self.size > 1 and not (run is not None and run.ready):
                 self.stop_all()
             if self.size > 1:       # the others wait for the next command of the head
@@ -688,11 +695,18 @@ class _Check:
                 text += "; the data have the injected sources, each of them this many times: " + ", ".join(
                     f"{name} {_range([share for share, _ in sources], '.3f')}" for name, sources in shares.items())
         self.find("start", "ok", text)
-        if any(check == "start" and status == "FAILED" for check, status, *_ in self.found):
-            raise _Found("")
+        if self.report.failed():
+            raise _Found("")        # it has been said
 
-    def find(self, check, status, text, details=""):
-        self.found.append((check, status, text, details))
+    def find(self, name, status, text, details=""):
+        """Note a line during the trial. The head puts it into the report, and the other ranks get it afterwards.
+
+        What another rank finds is an error that ends the program, see :meth:`stop_all`.
+        """
+        if text:
+            self.found.append((name, status, text, details))
+            if self.rank == 0:
+                self.put(*self.found[-1])
 
     # -- 7. the operators -------------------------------------------------------------------------
 
@@ -712,15 +726,6 @@ class _Check:
                 other["status"] = True
         return True
 
-    def share_what_was_found(self):
-        """Put together what the ranks found during the trial."""
-        everybody = self.comm.allgather(self.found)
-        for check in ("start", "operators"):
-            self.add(check, [[(status, text, details) for name, status, text, details in lines
-                              if name == check and text] for lines in everybody], name_the_ranks=False)
-        if self.report.failed() == ["start"]:
-            self.add("operators", [[("not checked", "the start failed")]])
-
     def summarize(self):
         """The times, the room in the store and the memory, as the table at the end."""
         general, table = self.fit.general, self.report.table
@@ -739,11 +744,10 @@ class _Check:
             table.append(f"  A row of {stage} takes about {_time(each)}" + (
                 "" if not rounds else ", or more: a search goes on until nothing improves" if None in rounds else
                 ", or less: a search stops when nothing improves"))
-        n, twice = int(general.num_iterations or 0), all(len(times) > 1 for times in self.seconds.values())
-        shortest, longest = min(a_row.values()), max(a_row.values())
-        table.append(f"  For {n} iterations: about {_time(n * shortest)}"
-                     + (f" to {_time(n * longest)}, depending on the stage" if longest > 1.1 * shortest else "")
-                     + ("" if twice else ". Perhaps less: the first iteration also compiles code and builds tables"))
+        n, last = int(general.num_iterations or 0), list(a_row)[-1]      # the stage in which a long run stays
+        table.append(f"  {n} iterations at the pace of {last}: about {_time(n * a_row[last])}" + (
+            "" if len(self.seconds[last]) > 1 else
+            ". Probably less: the first iteration also compiles code and builds tables"))
         each = _bytes_per_row(self.trial.general_info.main_file_path, int(getattr(general, "hot_rows_every", 1) or 1))
         free = shutil.disk_usage(self.folder).free
         table.append(f"  The store grows by about {_size(each)} with every row: {_size(n * each)} for {n}, and a copy "
@@ -751,7 +755,7 @@ class _Check:
         gpus = [gpu for _, gpu in self.peaks if gpu]
         table.append(f"  Highest memory of a process: {_size(max(host for host, _ in self.peaks))}"
                      + (f"; in use on a GPU: {_size(max(gpus))}" if gpus else ""))
-        found = [("ok", f"{'two iterations' if twice else 'one iteration'} of {_list(self.seconds)}")]
+        found = [("ok", f"one or two iterations of {_list(self.seconds)}")]
         if 2 * n * each > free:
             found.append(("warning", f"the store and its copy need about {_size(2 * n * each)} for {n} rows, and "
                                      f"{_size(free)} are free."))
@@ -781,12 +785,12 @@ class _Check:
         It adds its lines to what the head has printed so far. So there is still one report.
         """
         before = len(self.report.findings)
-        for check, *line in self.found:
-            self.add(check, [[line]])
+        if self.rank != 0:
+            for line in self.found:
+                self.put(*line)
         self.report._seconds = time.perf_counter() - self.report._start
         if self.show is not None:
-            new = self.report.findings[before:] if self.rank != 0 else []       # the head has said them
-            self.show("\n".join([*(self.report._show(f) for f in new), *self.report._end()]))
+            self.show("\n".join([*map(self.report._show, self.report.findings[before:]), *self.report._end()]))
         self.clean_up(alone=True)
         self.comm.Abort(1)
 

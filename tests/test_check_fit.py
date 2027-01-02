@@ -100,7 +100,8 @@ class GoodFitsTest(Checks):
             "settings", "recipe", "ranks", "files", "memory", "build", "start", "operators", "residuals"])
         self.assertEqual(set(report.seconds["noise_pe"]), {"psd_pe", "galfor_pe"})
         self.assertGreater(min(report.seconds["noise_pe"].values()), 0)
-        for text in ("This fit can run", "For 3 iterations: about", "The store grows by", "Highest memory"):
+        for text in ("This fit can run", "3 iterations at the pace of noise_pe: about", "The store grows by",
+                     "Highest memory"):
             self.assertIn(text, str(report))
         # the fit and the process are as they were
         self.assertFalse(fit.built)
@@ -157,7 +158,7 @@ class GoodFitsTest(Checks):
                              before="noise_pe")
         report = self.check(fit)
         self.assertEqual(list(report.seconds), ["search", "noise_pe"])
-        self.assertRegex(str(report), "A row of search takes about .*, or more: a search goes on until nothing improves")
+        self.assertRegex(str(report), "A row of search takes about .*, or more: a search goes on until nothing")
         self.assertEqual(list(self.check(fit, level="first").seconds), ["search"])
 
     def test_a_search_of_the_staged_run(self):
@@ -350,7 +351,7 @@ class EarlierRunTest(Checks):
                 report = self.check(make(self.folder))
                 self.assertTrue(report.ok, str(report))
                 self.assertIn("goes on from row 2", self.line_of(report, "files", "ok"))
-                self.assertRegex(self.line_of(report, "start", "ok"), "row 2 of the store gives the same up to [0-9.e-]+")
+                self.assertRegex(self.line_of(report, "start", "ok"), "row 2 of the store gives the same up to [0-9.]")
 
     def test_it_begins_in_the_stage_where_the_run_is(self):
         def two_stages(folder):
@@ -533,9 +534,11 @@ class RanksTest(Checks):
     def test_the_noise(self):
         """Operators of lisatools on several ranks. With one walker, two ranks share it, and no function can look."""
         for walkers, status in ((4, "ok"), (1, "not checked")):
+            def one(rank, comm, walkers=walkers):
+                return noise_fit(self.folder, nwalkers=walkers).check(comm, show=None)
+
             with self.subTest(walkers):
-                report = FakeWorld(3, timeout=100).run(
-                    lambda rank, comm: noise_fit(self.folder, nwalkers=walkers).check(comm, show=None))[0]
+                report = FakeWorld(3, timeout=100).run(one)[0]
                 self.assertTrue(report.ok, str(report))
                 self.line_of(report, "residuals", status)
 
