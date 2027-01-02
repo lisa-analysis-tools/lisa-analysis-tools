@@ -1,26 +1,22 @@
 """JAX port of ``LISATDIonTheFly::get_tdi_Xf_single`` and friends.
 
-Goal: byte-for-byte parity (modulo last-bit FMA reorderings) with the
-C++ projection, the ``LISATDIonTheFly`` methods ``get_sky_vectors``,
-``xi_projections``, ``get_tdi_Xf_single``, ``get_hp_hc`` and
-``get_phase_ref`` in ``lisatools/cutils/lat_tdi_on_the_fly.cu``. The
-structure here mirrors those methods 1:1. (The ``TDIonTheFly.cu:NNNN`` line
-numbers in the section comments refer to the pre-absorption lisa-on-gpu
-file and no longer match.)
+The same formulas as the C++ methods ``get_sky_vectors``, ``xi_projections``,
+``get_polarization_weights``, ``get_strain``, ``get_tdi_Xf_single`` and
+``get_phase_ref`` in ``lisatools/cutils/lat_tdi_on_the_fly.cu``, written for
+JAX: all TDI terms are computed together, as one axis of the arrays. That makes
+a small program that compiles fast, and the source is evaluated once for all
+terms. Everything that depends on the time only (delays, positions) is computed
+once for a batch of sources under ``jax.vmap``.
 
 The functions take a :class:`~lisatools.jax.orbits.OrbitsWrapJAX`, a
 :class:`~lisatools.jax.response.tdi_config.TDIConfigWrapJAX`, and a source
 object inheriting from :class:`~lisatools.jax.response.base.JaxAmpPhaseSource`.
-The TDI configuration is consumed as *Python* lists/arrays (not jnp) so the
-per-unit / per-sub-delay loops unroll at trace time -- ``num_units`` is small
-(24 for 1st-gen, 48 for 2nd-gen) and unrolling is the simplest way to keep
-``jax.jit`` and ``jax.grad`` happy without resorting to ``jax.lax.fori_loop``
-over heterogeneous link indices. ``C_INV`` is ``1 / c`` [s/m] from
-:mod:`lisatools.utils.constants`.
+The TDI configuration is numpy and is fixed in the compiled function.
+``C_INV`` is ``1 / c`` [s/m] from :mod:`lisatools.utils.constants`.
 
-Consumers: the GBGPU JAX path (``gbgpu.jax.tdi_on_the_fly``,
-``gbgpu.jax.wdm``) with its :class:`JaxAmpPhaseSource` plugins
-(``gbgpu.jax.sources.ucb.JaxUCBSource``, ``bbhx.jax.sources.sobbh.JaxSOBBHSource``).
+Consumers: :mod:`lisatools.jax.response.tdi_on_the_fly`,
+:mod:`lisatools.jax.wdm.chunked_het` and ``gbgpu.jax``, with the sources
+``gbgpu.jax.sources.ucb.JaxUCBSource`` and ``bbhx.jax.sources.sobbh.JaxSOBBHSource``.
 """
 from __future__ import annotations
 
@@ -28,6 +24,7 @@ from typing import Tuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ..configure import configure_jax
 from .base import JaxAmpPhaseSource
@@ -41,9 +38,6 @@ from lisatools.utils.constants import C_SI as _C_SI
 C_INV = 1.0 / _C_SI
 
 
-# --------------------------------------------------------------------
-# Geometry helpers (TDIonTheFly.cu:3605-3635)
-# --------------------------------------------------------------------
 def get_sky_vectors(params: jnp.ndarray, source: JaxAmpPhaseSource
                     ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Compute the (k, u, v) sky basis from (lam, beta) in ``params``.
@@ -95,9 +89,6 @@ def xi_projections(u: jnp.ndarray, v: jnp.ndarray, n: jnp.ndarray
     return xi_p, xi_c
 
 
-# --------------------------------------------------------------------
-# get_hp_hc  (TDIonTheFly.cu:3886-3910)
-# --------------------------------------------------------------------
 def get_hp_hc(t: jnp.ndarray, params: jnp.ndarray,
               source: JaxAmpPhaseSource, phase_change: float
               ) -> Tuple[jnp.ndarray, jnp.ndarray]:
@@ -113,6 +104,9 @@ def get_hp_hc(t: jnp.ndarray, params: jnp.ndarray,
 
         hp = hSp * cos(2psi) - hSc * sin(2psi)
         hc = hSp * sin(2psi) + hSc * cos(2psi)
+
+    :func:`get_tdi_Xf_single` does not call this: it has the same in two
+    factors, :func:`get_polarization_weights` and :func:`get_strain`.
 
     Args:
         t: Time(s) [s] at which the source amplitude and phase are evaluated.
@@ -142,9 +136,34 @@ def get_hp_hc(t: jnp.ndarray, params: jnp.ndarray,
     return hp, hc
 
 
-# --------------------------------------------------------------------
-# Single-time-sample TDI projection (TDIonTheFly.cu:3699-3834)
-# --------------------------------------------------------------------
+def get_polarization_weights(params: jnp.ndarray, source: JaxAmpPhaseSource
+                             ) -> Tuple[jnp.ndarray, jnp.ndarray]:
+    """Return the two factors of a channel that depend on inclination and ``psi`` only.
+
+    With them ``hp(phase_change=0) + 1j * hp(phase_change=pi/2)`` of
+    :func:`get_hp_hc` is ``weight_p`` times :func:`get_strain`, and the same for
+    ``hc`` and ``weight_c``. Matches ``LISATDIonTheFly::get_polarization_weights``.
+
+    Returns:
+        tuple[jnp.ndarray, jnp.ndarray]: ``(weight_p, weight_c)``, complex scalars.
+    """
+    inc_i, psi_i, _, _ = source.get_sky_indices()
+    cosi = jnp.cos(params[inc_i])
+    cos2psi = jnp.cos(2.0 * params[psi_i])
+    sin2psi = jnp.sin(2.0 * params[psi_i])
+    plus = -(1.0 + cosi * cosi)
+    cross = 2.0 * cosi
+    return (jax.lax.complex(plus * cos2psi, cross * sin2psi),
+            jax.lax.complex(plus * sin2psi, -cross * cos2psi))
+
+
+def get_strain(t: jnp.ndarray, params: jnp.ndarray, source: JaxAmpPhaseSource) -> jnp.ndarray:
+    """Return ``A(t) exp(-1j phase(t))`` of the source (``LISATDIonTheFly::get_strain``)."""
+    amp = source.amplitude(t, params)
+    phase = source.phase(t, params)
+    return jax.lax.complex(amp * jnp.cos(phase), -amp * jnp.sin(phase))
+
+
 def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
                       source: JaxAmpPhaseSource,
                       orbits: OrbitsWrapJAX,
@@ -158,14 +177,9 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
     chained); the base link's emission time follows from its LTT; the arm
     vector comes from the interpolated spacecraft positions; and the unit
     adds ``sign / (1 - k.n)`` times the emitter-minus-receiver difference of
-    :func:`get_hp_hc` projected with :func:`xi_projections`, as a complex
-    number (real part at phase offset 0, imaginary at ``pi / 2``). A sample
-    at a time outside of the orbit tables is zero.
-
-    The implementation unrolls the ``num_units`` outer loop at Python
-    trace time (the TDIConfig arrays are concrete numpy ints). The
-    inner per-time work is a single ``jnp`` expression so JAX can fuse
-    everything via ``jit`` / ``vmap``.
+    :func:`get_strain`, projected with :func:`xi_projections`. A sample
+    at a time outside of the orbit tables is zero. A term in which the signal
+    travels along the arm (``k.n = 1``) is left out, as in the C++ code.
 
     Args:
         t: Time(s) [s].
@@ -181,85 +195,40 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         jnp.ndarray: complex128, shape ``t.shape + (num_channels,)``
         (typically ``(N, 3)`` for one binary).
     """
-    num_units = tdi_config.num_units
-    num_channels = tdi_config.num_channels
-
-    # Force ``t`` to at least 1D so the reductions broadcast cleanly.
     configure_jax()
     t = jnp.asarray(t)
 
-    # Per-channel accumulators (complex). Build as a list and stack
-    # so we can selectively add into specific channels per unit.
-    accum_per_channel = [jnp.zeros_like(t, dtype=jnp.complex128)
-                         for _ in range(num_channels)]
+    # One entry per TDI unit, fixed in the compiled function.
+    base = np.array([orbits.get_link_ind(link) for link in tdi_config.tdi_base_links])
+    sc_rec, sc_em = orbits.sc_r[base] - 1, orbits.sc_e[base] - 1
+    signs = np.zeros((tdi_config.num_units, tdi_config.num_channels))
+    signs[np.arange(tdi_config.num_units), tdi_config.channels] = tdi_config.tdi_signs
 
-    for unit_i in range(num_units):
-        unit_start = int(tdi_config.unit_starts[unit_i])
-        unit_length = int(tdi_config.unit_lengths[unit_i])
-        base_link = int(tdi_config.tdi_base_links[unit_i])
-        channel = int(tdi_config.channels[unit_i])
-        sign = float(tdi_config.tdi_signs[unit_i])
+    # The geometry, with the units as last axis. It does not depend on the source.
+    ltt = orbits.get_light_travel_time_of(t[..., None], np.arange(len(orbits.links)))
+    time_rec = t[..., None] - jnp.sum(ltt[..., None, :] * tdi_config.delay_counts(orbits), axis=-1)
+    time_em = time_rec - orbits.get_light_travel_time_of(time_rec, base)
+    x_rec = orbits.get_pos_of(time_rec, sc_rec)
+    x_em = orbits.get_pos_of(time_em, sc_em)
+    n = x_rec - x_em
+    n = n / jnp.sqrt(jnp.sum(n * n, axis=-1, keepdims=True))
 
-        # Sum of LTTs of all combination links applied as delays before
-        # the base-link projection. Matches TDIonTheFly.cu:3737-3756 --
-        # each LTT is evaluated at the original ``t``, not chained.
-        total_delay = jnp.zeros_like(t)
-        for sub_i in range(unit_length):
-            ci = unit_start + sub_i
-            comb_link = int(tdi_config.tdi_link_combinations[ci])
-            if comb_link == -11:
-                # ``-11`` is the C++ sentinel for "no delay in this slot".
-                continue
-            total_delay = total_delay + orbits.get_light_travel_time_extended(
-                t, comb_link
-            )
+    along_arm = 1.0 - jnp.sum(k * n, axis=-1)
+    regular = jnp.abs(along_arm) >= 1e-12
+    pre_factor = jnp.where(regular, 1.0 / jnp.where(regular, along_arm, 1.0), 0.0)
+    xi_p, xi_c = xi_projections(u, v, n)
 
-        time_eval = t - total_delay
-        time_rec = time_eval
+    # The source, once for all units and both ends of the arms.
+    delay_em = time_em - jnp.sum(k * x_em, axis=-1) * C_INV
+    delay_rec = time_rec - jnp.sum(k * x_rec, axis=-1) * C_INV
+    strain = get_strain(jnp.stack([delay_em, delay_rec]), params, source)
+    term = pre_factor * (strain[0] - strain[1])
 
-        # Base-link LTT and the receiver/emitter spacecraft for ``base_link``.
-        L = orbits.get_light_travel_time_extended(time_rec, base_link)
-        time_em = time_rec - L
-
-        bli = orbits.get_link_ind(base_link)
-        sc_r = int(orbits.sc_r[bli])
-        sc_e = int(orbits.sc_e[bli])
-
-        x_rec = orbits.get_pos_extended(time_rec, sc_r)
-        x_em = orbits.get_pos_extended(time_em, sc_e)
-        n = x_rec - x_em
-        n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
-
-        k_dot_n = jnp.sum(k * n, axis=-1)
-        k_dot_x_rec = jnp.sum(k * x_rec, axis=-1)
-        k_dot_x_em = jnp.sum(k * x_em, axis=-1)
-
-        pre_factor = 1.0 / (1.0 - k_dot_n)
-
-        delay_rec = time_rec - k_dot_x_rec * C_INV
-        delay_em = time_em - k_dot_x_em * C_INV
-
-        xi_p, xi_c = xi_projections(u, v, n)
-
-        # Real part of the projection: phase_change = 0.
-        hp_rec_r, hc_rec_r = get_hp_hc(delay_rec, params, source, 0.0)
-        hp_em_r, hc_em_r = get_hp_hc(delay_em, params, source, 0.0)
-        large_real = (hp_em_r - hp_rec_r) * xi_p + (hc_em_r - hc_rec_r) * xi_c
-
-        # Imag part: phase_change = pi/2.
-        hp_rec_i, hc_rec_i = get_hp_hc(delay_rec, params, source, jnp.pi / 2.0)
-        hp_em_i, hc_em_i = get_hp_hc(delay_em, params, source, jnp.pi / 2.0)
-        large_imag = (hp_em_i - hp_rec_i) * xi_p + (hc_em_i - hc_rec_i) * xi_c
-
-        contrib = sign * pre_factor * (large_real + 1j * large_imag)
-        accum_per_channel[channel] = accum_per_channel[channel] + contrib
-
-    return jnp.where(orbits.has(t)[..., None], jnp.stack(accum_per_channel, axis=-1), 0.0)
+    weight_p, weight_c = get_polarization_weights(params, source)
+    channels = (weight_p * ((xi_p * term) @ signs) + weight_c * ((xi_c * term) @ signs))
+    return jnp.where(orbits.has(t)[..., None], channels, 0.0)
 
 
-# --------------------------------------------------------------------
-# get_phase_ref (TDIonTheFly.cu:4406-4420)
-# --------------------------------------------------------------------
 def get_phase_ref(t: jnp.ndarray, params: jnp.ndarray,
                   source: JaxAmpPhaseSource,
                   orbits: OrbitsWrapJAX) -> jnp.ndarray:

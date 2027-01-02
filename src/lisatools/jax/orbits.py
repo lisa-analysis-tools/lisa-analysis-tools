@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -63,6 +64,7 @@ def _to_jnp(arr) -> jnp.ndarray:
     return jnp.asarray(np.asarray(arr))
 
 
+@jax.tree_util.register_pytree_node_class
 class OrbitsWrapJAX:
     """Pure-JAX analog of the C++ ``OrbitsWrap`` class.
 
@@ -73,6 +75,9 @@ class OrbitsWrapJAX:
     3)``, ``ltt``: ``(ltt_N, 6)``, ``x``: ``(sc_N, 3, 3)``); the integer link
     tables stay numpy. All lookups are linear interpolation on the uniform
     grids, and zero outside of them, as in the C++ code.
+
+    It is a pytree: hand it to a function under ``jax.jit`` as an argument. The
+    tables are then not copied into the compiled function.
 
     Args:
         sc_t0: Start of the grid of the spacecraft positions and arm normals [s].
@@ -146,12 +151,46 @@ class OrbitsWrapJAX:
         # ``Orbits::get_link_ind`` in C++.
         self._link_to_ind = {int(c): i for i, c in enumerate(self.links)}
 
+    # ---- pytree: the tables are the leaves, the rest is fixed for a compiled function ----
+    _GRID = ("sc_t0", "sc_dt", "sc_N", "ltt_t0", "ltt_dt", "ltt_N", "armlength")
+    _LINK_TABLES = ("links", "sc_r", "sc_e")
+
+    def tree_flatten(self):
+        """The three tables, and everything else as a hashable tuple."""
+        fixed = tuple(getattr(self, name) for name in self._GRID)
+        tables = tuple(tuple(getattr(self, name).tolist()) for name in self._LINK_TABLES)
+        return (self.n, self.ltt, self.x), (fixed, tables)
+
+    @classmethod
+    def tree_unflatten(cls, aux, leaves):
+        """Inverse of :meth:`tree_flatten`; the leaves may be anything that JAX puts there."""
+        new = object.__new__(cls)
+        new.n, new.ltt, new.x = leaves
+        for name, value in zip(cls._GRID, aux[0]):
+            setattr(new, name, value)
+        for name, value in zip(cls._LINK_TABLES, aux[1]):
+            setattr(new, name, np.array(value, dtype=np.int32))
+        new._link_to_ind = {int(c): i for i, c in enumerate(new.links)}
+        return new
+
     # ---- index helpers ----
     def get_link_ind(self, link_code: int) -> int:
         """Return the table index of ``link_code`` (e.g. ``12``); ``KeyError`` if unknown."""
         return self._link_to_ind[int(link_code)]
 
     # ---- interpolation primitives ----
+    @staticmethod
+    def _interp_columns(t, t0, dt, N, values, column):
+        """Linear interpolation of ``values[:, column]``, where ``t`` and ``column`` broadcast.
+
+        Outside of the grid the first or the last interval goes on.
+        """
+        x = (t - t0) / dt
+        row = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, N - 2)
+        down, up = values[row, column], values[row + 1, column]
+        part = (x - row).reshape(x.shape + (1,) * (down.ndim - x.ndim))
+        return (up - down) * part + down
+
     @staticmethod
     def _linear_interp_scalar(t: jnp.ndarray, t0: float, dt: float, N: int,
                               values: jnp.ndarray) -> jnp.ndarray:
@@ -241,6 +280,21 @@ class OrbitsWrapJAX:
         return self._interp_or_zero(
             t, self.sc_t0, self.sc_dt, self.sc_N, self.n[:, li, :]
         )
+
+    # ---- many links or spacecraft at once; outside of the grid the first or last interval goes on ----
+    def get_pos_of(self, t: jnp.ndarray, sc_ind: np.ndarray) -> jnp.ndarray:
+        """Positions of spacecraft ``sc_ind + 1`` at ``t``, whose last axis runs along ``sc_ind``.
+
+        Returns shape ``t.shape + (3,)``.
+        """
+        return self._interp_columns(t, self.sc_t0, self.sc_dt, self.sc_N, self.x, sc_ind)
+
+    def get_light_travel_time_of(self, t: jnp.ndarray, link_ind: np.ndarray) -> jnp.ndarray:
+        """Light travel times of the links with the table indices ``link_ind`` at ``t``.
+
+        The last axis of ``t`` runs along ``link_ind``, or has the length 1.
+        """
+        return self._interp_columns(t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt, link_ind)
 
     # ---- bulk variants for jit/vmap convenience ----
     def get_pos_all(self, t: jnp.ndarray) -> jnp.ndarray:
