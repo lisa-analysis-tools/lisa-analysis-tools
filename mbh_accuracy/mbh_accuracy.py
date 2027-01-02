@@ -108,9 +108,10 @@ class Reference:
 
     BLOCK = 2 ** 14
 
-    def __init__(self, row, tables, duration, nested=False):
-        """``tables``: with the merger as their zero of time."""
+    def __init__(self, row, tables, duration, nested=False, epoch=0.0):
+        """``tables``: with the merger as their zero of time. ``epoch``: where phi_ref holds, s after T0."""
         self.row, self.tables, self.nested = np.asarray(row, dtype=float), tables, nested
+        self.epoch = epoch
         self.duration = float(duration)
         self._setup()
 
@@ -125,7 +126,7 @@ class Reference:
         m1, m2, s1, s2, dist, phi, inc, psi = self.row[:8]
         p, _, _, amp, phase = wf.initial_processing(
             *[jax.numpy.atleast_1d(v) for v in (m1, m2, s1, s2, dist, phi, inc, psi)],
-            delta_t=10.0, t_min=-self.duration, t_ref=-self.row[10], f_min=7e-5)
+            delta_t=10.0, t_min=-self.duration, t_ref=self.epoch - self.row[10], f_min=7e-5)
         self.M_sec = float(p.M_sec[0])
         one = jax.vmap(wf._compute_strain_single)
         self._model = jax.jit(lambda t, ok: one(t, ok, p, amp, phase, p.inclination, p.phi_ref))
@@ -417,37 +418,45 @@ def aliasing(grid, ref_gen, row, fine=32, hours=4, edges=(0.5, 0.95)):
     return grid.white(grid.pixels(out))
 
 
-def a_longer(grid, row, order=8, fine=0, hours=2):
+class Longer:
     """A (the generator for all of the data) with zeros after the end of the signal.
 
     Without them the output stops 500 M after the merger at the barycentre of the solar system. LISA
     sees the merger up to 500 s later. ``fine``: also with a low-pass filter for h+ and hx, from
     samples ``fine`` times as dense in the last two hours.
     """
-    from lisatools.domains import place_td_signal_on_grid
-    from lisatools.globalfit.stock.erebor import wrappers
 
-    wrappers._MBH_PHENOM_GEN_CACHE.clear()
-    gen = wrappers.get_mbh_phenom_wave_gen(
-        data_td_settings=grid.td, waveform_t0=T0, dt=grid.dt, orbits=grid.orbits,
-        waveform_duration=90 * DAY, response_order=order)
-    wrappers._MBH_PHENOM_GEN_CACHE.clear()
-    exact, plain, dt = Reference(row, None, 90 * DAY), gen.wave_gen, grid.dt
+    def __init__(self, grid, duration=90 * DAY, order=8, fine=0, hours=2):
+        from lisatools.globalfit.stock.erebor import wrappers
 
-    def wave_gen(*args, **kwargs):
-        t, plus, cross = plain(*args, **kwargs)
-        n = int(hours * 3600 / dt)
+        wrappers._MBH_PHENOM_GEN_CACHE.clear()
+        self.grid, self.duration, self.fine = grid, duration, fine
+        self.gen = wrappers.get_mbh_phenom_wave_gen(
+            data_td_settings=grid.td, waveform_t0=T0, dt=grid.dt, orbits=grid.orbits,
+            waveform_duration=duration, response_order=order)
+        wrappers._MBH_PHENOM_GEN_CACHE.clear()
+        self.n = int(hours * 3600 / grid.dt)
+        self.plain, self.gen.wave_gen = self.gen.wave_gen, self.wave_gen
+
+    def wave_gen(self, *args, **kwargs):
+        t, plus, cross = self.plain(*args, **kwargs)
+        n, dt = self.n, self.grid.dt
         t = np.concatenate([t, t[-1] + dt * np.arange(1, n // 4 + 1)])
         h = np.zeros((2, t.size))
         h[0, :plus.size], h[1, :cross.size] = plus, cross
-        if fine:
-            dense = np.array(exact.strain(t[-n] + np.arange(n * fine) * dt / fine))
-            h[:, -n:] += filtered_minus_sampled(dense, fine)
+        if self.fine:
+            exact = Reference(self.row, None, self.duration)
+            dense = np.array(exact.strain(t[-n] + np.arange(n * self.fine) * dt / self.fine))
+            h[:, -n:] += filtered_minus_sampled(dense, self.fine)
         return t, h[0], h[1]
 
-    gen.wave_gen = wave_gen
-    times, channels = gen.compute_tdi_channels(*[float(v) for v in row])
-    return np.asarray(place_td_signal_on_grid(np.asarray(channels), grid.td, times=np.asarray(times)).arr)
+    def __call__(self, row):
+        from lisatools.domains import place_td_signal_on_grid
+
+        self.row = row
+        times, channels = self.gen.compute_tdi_channels(*[float(v) for v in row])
+        return np.asarray(place_td_signal_on_grid(
+            np.asarray(channels), self.grid.td, times=np.asarray(times)).arr)
 
 
 def b_other(grid, row, arrival=None, scale=48.0, fine=0, hours=4):
@@ -536,9 +545,9 @@ def run(args):
         log(f"reference: {time.time() - t1:.0f} s, SNR {np.linalg.norm(ref):.2f}")
 
         if D5 is None and not args.no_shift:
-            def signal(x):
-                return grid.white(grid.pixels(a_time(grid, to_row(x), duration=max(90 * DAY, grid.Tobs + MARGIN))))
-            D5 = derivatives(x0, signal, ref)
+            longer = Longer(grid, max(90 * DAY, grid.Tobs + MARGIN))
+            D5 = derivatives(x0, lambda x: grid.white(grid.pixels(longer(to_row(x)))), ref)
+            del longer
             score = Scorer(ref, D5)
             res["information"] = dict(condition=score.condition, width={
                 n: float(w) for n, w in zip(NAMES, score.width)})
@@ -572,11 +581,22 @@ def run(args):
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")
         add("B", grid.white(grid.pixels(h)))
-        add("A longer", grid.white(grid.pixels(a_longer(grid, row))))
-        add("A longer, filtered", grid.white(grid.pixels(a_longer(grid, row, fine=32))))
+        add("A longer", grid.white(grid.pixels(Longer(grid)(row))))
+        add("A longer, filtered", grid.white(grid.pixels(Longer(grid, fine=32)(row))))
         add("B filtered", grid.white(grid.pixels(b_other(grid, row, fine=32))))
         add("B shifted", grid.white(grid.pixels(b_other(grid, row, res["arrival"]))))
         add("B shifted, filtered", grid.white(grid.pixels(b_other(grid, row, res["arrival"], fine=32))))
+
+        for days in args.before:
+            add(f"A window, {days:g} days", grid.white(Path(grid, window_before_days=days).a_window(row)))
+        if args.epoch:
+            # the epoch of phi_ref lies between two samples, as in the mojito data
+            late = row.copy()
+            late[10] -= args.epoch
+            h = grid.white(Path(grid, epoch=T0 + args.epoch).a_window(late))
+            other = Reference(row, tables, grid.Tobs + MARGIN, epoch=args.epoch)
+            exact = grid.white(grid.pixels(other(grid.t))) - aliasing(grid, other, row)
+            add(f"A window, epoch {args.epoch:g}", ref + h - exact, place=False)
 
         # the references themselves
         add("unfiltered samples", sampled)
@@ -661,6 +681,55 @@ def same_sign(args):
         json.dump(rows, f, indent=1)
 
 
+def posterior(args):
+    """What the error of path B does to the posterior.
+
+    Points from the posterior of the stock source (a Gaussian from the information matrix), month
+    of data, made by path A, which is exact here. The difference of the two log-likelihoods at
+    these points, and the means of the parameters when the points are weighted with it.
+    """
+    from lisatools.detector import EqualArmlengthOrbits
+    from lisatools.globalfit.stock.erebor.injections import mbh_phentax_injection_full_basis
+
+    orbits = EqualArmlengthOrbits(force_backend="cpu")
+    tm = 0.5 * args.days * DAY + 1234.567
+    row = mbh_phentax_injection_full_basis(tm)
+    row[4] *= 1e3
+    grid = Grid(args.dt[0], args.days, orbits, Tables(orbits, T0 + tm), tm, "equal")
+    path = Path(grid, likelihood="full")
+    x0 = np.array([np.log(row[0] + row[1]), row[0] / row[1], row[2], row[3], np.log(row[4]), row[5],
+                   np.cos(row[6]), row[7], row[8], np.sin(row[9]), tm])
+
+    def a(x):
+        return grid.white(path.a_full(to_row(x)))
+
+    data = a(x0)
+    score = Scorer(data, derivatives(x0, a, data))
+    w, V = np.linalg.eigh(score.cov)
+    rng = np.random.default_rng(7)
+    z, diff = [], []
+    log("SNR", score.snr)
+    for i in range(args.points):
+        step = (V @ (np.sqrt(w) * rng.standard_normal(11))) / score.length
+        x = x0 + step
+        hb = grid.white(grid.pixels(path.b_time(to_row(x))))
+        la, lb = -0.5 * np.sum((data - a(x)) ** 2), -0.5 * np.sum((data - hb) ** 2)
+        z.append(step / score.width)
+        diff.append(lb - la)
+        log(f"point {i}: ln L(A) {la:.2f}, ln L(B) - ln L(A) {lb - la:+.2f}")
+    z, diff = np.array(z), np.array(diff)
+    weight = np.exp(diff - diff.max())
+    weight /= weight.sum()
+    shift = weight @ z - z.mean(axis=0)
+    used = 1 / np.sum(weight ** 2)
+    log(f"ln L(B) - ln L(A): mean {diff.mean():.2f}, standard deviation {diff.std():.2f}, "
+        f"from {diff.min():.2f} to {diff.max():.2f}; {used:.1f} of {len(z)} points are left after the weighting")
+    log("shift of the means in widths:", {n: round(float(v), 2) for n, v in zip(NAMES, shift)},
+        f"(statistical error about {np.sqrt(1 / used):.2f})")
+    with open(args.out, "w") as f:
+        json.dump(dict(snr=score.snr, z=z.tolist(), diff=diff.tolist()), f)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--source", choices=list(SOURCES), default="1e6")
@@ -674,11 +743,14 @@ if __name__ == "__main__":
     p.add_argument("--check", type=lambda s: tuple(int(v) for v in s.split(":")), nargs="*", default=[],
                    help="finer:order, such as 4:20")
     p.add_argument("--shifted", type=float, nargs="*", default=[], help="B shifted, with these scales")
+    p.add_argument("--before", type=float, nargs="*", default=[], help="A with longer windows [days]")
+    p.add_argument("--epoch", type=float, default=0.0, help="A with phi_ref at this time after the data start [s]")
     p.add_argument("--conventions", action="store_true", help="nested delays, orbits interpolated as in the library")
     p.add_argument("--no-shift", action="store_true")
     p.add_argument("--issue", action="store_true", help="the comparison of issue 77 instead")
+    p.add_argument("--posterior", action="store_true", help="what the error of B does to the posterior instead")
     p.add_argument("--points", type=int, default=12)
     p.add_argument("--note", default="")
     p.add_argument("--out", default="result.json")
     args = p.parse_args()
-    (same_sign if args.issue else run)(args)
+    (same_sign if args.issue else posterior if args.posterior else run)(args)
