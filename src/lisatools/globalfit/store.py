@@ -20,6 +20,8 @@ Example:
         print(run)                                          # branches, walkers, stages, ...
         table = run["gb"].samples(discard=100, basis="physical")
         run.log_like().plot()                               # one line per walker
+        print(run.convergence())                            # R-hat of every parameter
+        data = run["mbh"].to_xarray(discard=100)            # for xarray; to_arviz for ArviZ
 """
 
 from __future__ import annotations
@@ -529,6 +531,9 @@ class Store(Mapping):
             raise IndexError(f"walker {walker}: the walkers are 0 to {self.nwalkers - 1}.")
         return walker
 
+    def _walkers(self, walker=None) -> list:
+        return list(range(self.nwalkers)) if walker is None else [self._check_walker(walker)]
+
     def _table(self, values, rows):
         """``values[iteration, walker]`` as a table."""
         pandas = self._pandas
@@ -729,6 +734,125 @@ class Store(Mapping):
             branch.to_csv(files[name], discard=discard, thin=thin, basis=basis)
         self.log_like(discard, thin).to_csv(files["log_like"])
         return list(files.values())
+
+    def to_xarray(self, branches=None, walker=None, discard=0, thin=1, basis="sampling"):
+        """The run as one dataset with named axes.
+
+        Args:
+            branches: The names of the branches. ``None`` means all. A dataset has a number for every slot,
+                empty or not, so ``gb`` of a large fit may need more memory than you have: name
+                the others, or use ``thin``.
+            walker: One walker. ``None`` gives all of them.
+            discard: See the class.
+            thin: See the class.
+            basis: ``"sampling"`` or ``"physical"``.
+
+        Returns:
+            xarray.Dataset: ``log_like`` and ``log_prior`` with the axes ``walker`` and ``iteration``,
+            ``n_sources`` with the third axis ``branch``, and the parameters of every branch as in
+            :meth:`Branch.to_xarray`. Their names begin with the branch: ``mbh_logM`` with the axis
+            ``mbh_leaf``.
+
+        Raises:
+            ImportError: xarray is not installed (it comes with ``lisaanalysistools[arviz]``).
+            NotInStore: See :meth:`Branch.samples`.
+        """
+        xarray = optional_import("xarray", "arviz")
+        names = list(self) if branches is None else [branches] if isinstance(branches, str) \
+            else list(branches)
+        chosen = {name: self[name] for name in names}
+        rows, walkers = self._rows(discard, thin), self._walkers(walker)
+        axes = ("walker", "iteration")
+
+        def whole(table):
+            return table[walkers].to_numpy().T
+
+        counts = self.n_sources(discard, thin)
+        data = xarray.Dataset(
+            {"log_like": (axes, whole(self.log_like(discard, thin)), {"long_name": "log-likelihood"}),
+             "log_prior": (axes, whole(self.log_prior(discard=discard, thin=thin)),
+                           {"long_name": "log-prior"}),
+             "n_sources": ((*axes, "branch"), np.stack([whole(counts[name]) for name in self], axis=-1),
+                           {"long_name": "number of sources"})},
+            coords={"walker": walkers, "iteration": np.array(rows, dtype=int), "branch": list(self)},
+            attrs={"basis": basis})
+        for name, branch in chosen.items():
+            part = branch.to_xarray(walker, discard, thin, basis)
+            data.update(part.rename({each: f"{name}_{each}" for each in ("leaf", *part.data_vars)}))
+        return data
+
+    def to_arviz(self, branches=None, walker=None, discard=0, thin=1, basis="sampling"):
+        """The run for `ArviZ <https://python.arviz.org>`_, version 1 or newer.
+
+        ArviZ calls a walker a *chain* and an iteration a *draw*. Everything else is as in
+        :meth:`to_xarray`, without the slots that are always empty.
+
+        Args:
+            branches: The names of the branches. ``None`` means all in which a slot is one source. That
+                leaves out ``gb``, where the sources come and go: an R-hat of a slot means nothing
+                there. A warning says so.
+            walker: See :meth:`to_xarray`.
+            discard: See :meth:`to_xarray`.
+            thin: See :meth:`to_xarray`.
+            basis: See :meth:`to_xarray`.
+
+        Returns:
+            xarray.DataTree: The group ``posterior`` has the parameters. The group ``sample_stats`` has
+            ``lp``, which is the log-likelihood plus the log-prior, both of them, and ``n_sources``.
+
+        Raises:
+            ImportError: ArviZ is not installed (it comes with ``lisaanalysistools[arviz]``), or is
+                older than version 1, which used a class of its own for its data.
+            NotInStore: See :meth:`Branch.samples`.
+
+        Example:
+            .. code-block:: python
+
+                import arviz as az
+
+                data = run.to_arviz(discard=1000)
+                az.summary(data, var_names=["mbh_logM", "mbh_Q"])
+                az.plot_trace(data, var_names="mbh_logM")
+        """
+        arviz = optional_import("arviz", "arviz")
+        if int(arviz.__version__.split(".")[0]) < 1:
+            raise ImportError(f"to_arviz needs ArviZ 1 or newer, and this is {arviz.__version__}. Update "
+                              'it with: pip install "lisaanalysistools[arviz]". to_xarray works with any.')
+        if branches is None:
+            branches, left_out = [], []
+            for name, branch in self.items():
+                counts = branch.n_sources(discard, thin).to_numpy()
+                (branches if branch._slots_are_sources(counts) else left_out).append(name)
+            if left_out:
+                warnings.warn(f"{', '.join(left_out)} left out: the sources come and go, so a slot is not "
+                              "one source. Name it in branches to have it all the same.", stacklevel=2)
+        data = self.to_xarray(branches, walker, discard, thin, basis).rename(
+            walker="chain", iteration="draw")
+        whole = ["log_like", "log_prior", "n_sources"]
+        posterior = data.drop_vars([*whole, "branch"])
+        for axis in set(posterior.dims) - {"chain", "draw"}:
+            posterior = posterior.dropna(axis, how="all")
+        stats = data[whole].assign(lp=data.log_like + data.log_prior)
+        xarray = optional_import("xarray", "arviz")
+        return xarray.DataTree.from_dict(
+            {"posterior": posterior, "sample_stats": stats})
+
+    def convergence(self, walkers=None, discard=None, basis="sampling"):
+        """How well the walkers agree, in one table: R-hat and the number of independent draws.
+
+        Args:
+            walkers: A list of walkers. ``None`` means all of them.
+            discard: Leave out this many iterations at the beginning. By default, the second half of
+                the last stage is used.
+            basis: ``"sampling"`` or ``"physical"``.
+
+        Returns:
+            Convergence: ``print`` shows it, and ``table`` is the table;
+            see :func:`lisatools.globalfit.compare.convergence`.
+        """
+        from .compare import convergence
+
+        return convergence(self, walkers, discard=discard, basis=basis)
 
     # -- the noise and the grid -------------------------------------------
 
@@ -1199,9 +1323,24 @@ class Branch:
                 table = run["mbh"].samples(discard=100, basis="physical")
                 table[table.leaf == 0].groupby("walker")["m1"].mean()
         """
+        rows, names, where, values = self._select(
+            walker, discard, thin, basis, temperature, inner_products)
+        table = self._run._pandas.DataFrame(values, columns=names)
+        for i, (name, column) in enumerate(zip(
+                ("iteration", "walker", "leaf"),
+                (rows.start + rows.step * where[:, 0], where[:, 1], where[:, 2]))):
+            table.insert(i, name, column)
+        return table
+
+    def _select(self, walker, discard, thin, basis, temperature, inner_products) -> tuple:
+        """What :meth:`samples` and :meth:`to_xarray` return, before it gets its form.
+
+        Returns:
+            tuple: The iterations as a range, the names of the columns, the place ``[row, walker, leaf]``
+            of every source, where ``row`` counts within the iterations, and its values ``[column]``.
+        """
         names = self.parameters(basis)
-        if walker is not None:
-            self._run._check_walker(walker)
+        walkers = self._run._walkers(walker)
         if inner_products and temperature:
             raise ValueError("Inner products are stored for temperature 0 only.")
         rows = self._run._rows(discard, thin)
@@ -1211,8 +1350,7 @@ class Branch:
         for start in range(0, len(rows), step):
             block = rows[start:start + step]
             chain, live = self._chain(block, temperature)
-            if walker is not None:
-                live = live & (np.arange(self._run.nwalkers) == walker)[:, None]
+            live = live & np.isin(np.arange(self._run.nwalkers), walkers)[:, None]
             index = np.argwhere(live)
             values = chain[live]
             if basis == "physical":
@@ -1221,14 +1359,44 @@ class Branch:
                 stored = self._sub(lambda sub, pick=_slice(block): [
                     sub.get_value(key, slice_vals=pick) for key in extra], block.stop)
                 values = np.column_stack([values, *(each[live] for each in stored)])
-            index[:, 0] = np.asarray(block)[index[:, 0]]
+            index[:, 0] += start
             where.append(index)
             parts.append(values)
-        table = self._run._pandas.DataFrame(np.concatenate(parts), columns=names + extra)
-        for i, (name, column) in enumerate(zip(("iteration", "walker", "leaf"),
-                                               np.concatenate(where).T)):
-            table.insert(i, name, column)
-        return table
+        return rows, names + extra, np.concatenate(where), np.concatenate(parts)
+
+    def to_xarray(self, walker=None, discard=0, thin=1, basis="sampling", temperature=0,
+                  inner_products=False):
+        """The samples as a dataset with named axes, with the arguments of :meth:`samples`.
+
+        Returns:
+            xarray.Dataset: One variable per parameter, with the axes ``walker``, ``iteration`` and
+            ``leaf``, and NaN where the slot of a source is empty. The attribute ``units`` of a
+            variable is its unit.
+
+        Raises:
+            ImportError: xarray is not installed (it comes with ``lisaanalysistools[arviz]``).
+            NotInStore: See :meth:`samples`.
+
+        Example:
+            .. code-block:: python
+
+                data = run["mbh"].to_xarray(discard=100, basis="physical")
+                data.m1.sel(leaf=0).mean("iteration")       # one number per walker
+        """
+        xarray = optional_import("xarray", "arviz")
+        rows, names, where, values = self._select(
+            walker, discard, thin, basis, temperature, inner_products)
+        walkers, units = self._run._walkers(walker), self.units(basis)
+        place = where[:, 1] - walkers[0], where[:, 0], where[:, 2]
+        variables = {}
+        for name, column in zip(names, values.T):
+            full = np.full((len(walkers), len(rows), self.nleaves_max), np.nan)
+            full[place] = column
+            variables[name] = (("walker", "iteration", "leaf"), full,
+                               {"units": units[name]} if units.get(name) else {})
+        return xarray.Dataset(variables, attrs={"basis": basis}, coords={
+            "walker": walkers, "iteration": np.array(rows, dtype=int),
+            "leaf": np.arange(self.nleaves_max)})
 
     def to_csv(self, path, **selection):
         """Write :meth:`samples` as a text table.
@@ -1249,6 +1417,14 @@ class Branch:
         counts = self._run._read(lambda b: b.get_nleaves(
             branch_names=[self.name], slice_vals=_slice(rows), temp_index=0), rows.stop)
         return self._run._table(counts[self.name], rows)
+
+    def _slots_are_sources(self, counts) -> bool:
+        """Whether a slot is one source: not in ``gb``, unless all slots are full.
+
+        Args:
+            counts: The numbers of sources in the iterations and walkers in question.
+        """
+        return not isinstance(self.backend, GBHDFBackend) or bool((counts == self.nleaves_max).all())
 
     def _stored_log_prior(self, rows):
         """This branch's part of the log-prior ``[row, walker]``, or ``None`` if not stored."""

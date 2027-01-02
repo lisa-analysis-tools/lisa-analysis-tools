@@ -357,7 +357,7 @@ templated kernels.
 | How a backend is chosen at runtime | `utils/parallelbase.py`, `cutils/__init__.py`, `__init__.py`, `jax/backend.py` |
 | Global-fit run config / stock variants | `globalfit/stock/base.py`, `globalfit/stock/erebor/`, `.../variants/` |
 | Global-fit engine / run loop / recipe | `globalfit/engine.py`, `globalfit/run.py`, `globalfit/recipe.py`, `globalfit/hdfbackend.py` |
-| Read the output of a run | `globalfit/store.py` (`lisatools.open_store`), a facade over `globalfit/hdfbackend.py`; the names of the transforms in `globalfit/named_transforms.py` |
+| Read the output of a run | `globalfit/store.py` (`lisatools.open_store`), a facade over `globalfit/hdfbackend.py`; the names of the transforms in `globalfit/named_transforms.py`; R-hat and the comparison of walkers in `globalfit/compare.py` |
 | Operators (GB/MBH/PSD `...Move` classes) and the moves inside them | `globalfit/moves/`, `sampling/moves/`, `sampling/prior.py` |
 | Proposal information matrices / eigen tables (which route, which knob) | [`docs/eigen-info-routes.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/eigen-info-routes.md); `globalfit/moves/eigen_refresh.py`, `addremovemove.py`, `psdmove.py`, `gb_chol_cache.py` |
 | Downstream C++ header consumption (GBGPU/BBHx) | `cutils/orbits_view.hpp`, `cutils/lisatools_header_abi.hpp`, `get_include()` in `__init__.py` |

@@ -39,8 +39,10 @@ MODULES = {
     "experimental": [
         "lisatools.globalfit",
         "lisatools.globalfit.api",
+        "lisatools.globalfit.compare",
         "lisatools.globalfit.hdfbackend",
         "lisatools.globalfit.stock.erebor",
+        "lisatools.globalfit.store",
         "lisatools.testing",
     ],
 }

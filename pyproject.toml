@@ -101,7 +101,14 @@ optional-dependencies.mojito = [ "astropy", "mojito", "mojito-processor" ]
 # The plotting functions.
 optional-dependencies.plot = [ "corner", "matplotlib" ]
 
-optional-dependencies.all = [ "lisaanalysistools[gb,mbhb,globalfit,mojito,plot]" ]
+# The output of a global fit for xarray and ArviZ: to_xarray and to_arviz of lisatools.open_store.
+optional-dependencies.arviz = [
+  "arviz>=1",                              # before, it had a class of its own for its data
+  "matplotlib",                            # for its plots
+  "xarray>=2024.11",
+]
+
+optional-dependencies.all = [ "lisaanalysistools[gb,mbhb,globalfit,mojito,plot,arviz]" ]
 
 optional-dependencies.sampling = [
   "corner",
@@ -110,7 +117,7 @@ optional-dependencies.sampling = [
 ]
 
 optional-dependencies.testing = [
-  "lisaanalysistools[gb,globalfit,plot]",
+  "lisaanalysistools[gb,globalfit,plot,arviz]",
   "pytest>=9.0.2",
 ]
 

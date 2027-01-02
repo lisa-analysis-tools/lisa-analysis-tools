@@ -76,6 +76,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   that may belong to the data. A run refuses to continue a store with other data. (#127)
 - `lisatools_store my_run.h5 --compare 0,1 2,3` and `--compare-with other_run.h5`: do two sets of
   walkers describe the same sky? (#128)
+- `run.convergence()`, and `lisatools_store my_run.h5 --convergence`: for every parameter the mean and the
+  width of each walker, R-hat, and the number of independent samples. It says when there are too few to tell.
+- `run.to_xarray()` and `run.to_arviz()` give the samples to xarray and to ArviZ (version 1 or newer). They
+  need the new extra `arviz`.
 - The store of a large fit keeps every 10th row of the hot temperatures, which are most of it, and the latest. It gets
   about five times smaller. The cold chain has every row, and the run can be continued at any time.
   `general.hot_rows_every = 1` keeps every row. (#127)

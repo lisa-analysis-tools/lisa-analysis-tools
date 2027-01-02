@@ -94,10 +94,11 @@ brackets:
 | `globalfit` | the global fit; add the extras of its sources |
 | `mojito` | reading the files of *mojito*, a set of simulated LISA data |
 | `plot` | the plotting functions |
+| `arviz` | the output of a fit for [xarray and ArviZ](../howto/read_a_store.md#xarray-and-arviz) |
 | `all` | all of the above |
 
 If a package is missing, the error names the extra. `install.sh` installs what all of them need,
-except `mpi4py`.
+except `mpi4py` and `arviz`.
 
 ## EMRIs
 

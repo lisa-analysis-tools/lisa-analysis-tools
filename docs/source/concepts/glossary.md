@@ -25,6 +25,7 @@ works](how_the_global_fit_works.md) explains most of them in one story.
 | move | one proposal of a sampler inside an operator: new values, then accepted or rejected |
 | operator | the part of a fit that updates one kind of source, or the noise. It receives the state and the residuals, and generates the next state. Called a move before 2.0.0b1; the old names still work |
 | rank | one of the processes of a job. The word comes from MPI, with which they talk |
+| R-hat | a number that says how far the walkers are from each other, compared with how much each one moves. 1 is good, but it is no proof: see [Do the walkers agree?](../howto/read_a_store.md#8-do-the-walkers-agree) |
 | residual | the data minus the templates of all sources |
 | reversible jump (RJ) | steps that add or remove a source, so that the number of sources is measured too |
 | stage | a part of a run with its own list of operators, for example a search and then the measurement |

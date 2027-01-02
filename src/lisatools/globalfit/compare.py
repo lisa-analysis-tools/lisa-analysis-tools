@@ -1,16 +1,31 @@
-"""Compare two sets of walkers: do they describe the same sky?
+"""Compare walkers: do they describe the same sky?
 
-:func:`compare_walkers` takes two sets of walkers, from one store or from two, and compares their cold
-chains: the log-likelihood, the number of sources per frequency band, the sources that only one set
-has, the parameters of the others, and the noise.
+Two functions, for the cold chains of a fit:
 
-**What it can show.** Walkers of one run start alike and share proposals, so they are not independent:
+- :func:`convergence`, also ``run.convergence()``, looks at all walkers of one store together. For every
+  parameter it gives the mean and the width of each walker, R-hat, and the number of independent draws.
+- :func:`compare_walkers` takes two sets of walkers, from one store or from two, and compares the
+  log-likelihood, the number of sources per frequency band, the sources that only one set has, the
+  parameters of the others, and the noise.
+
+**What they can show.** Walkers of one run start alike and share proposals, so they are not independent:
 agreement proves little, a disagreement is a clear sign that the chains have not mixed. Two runs with
 different random seeds are an independent check of the sampling. Neither tests the model: the same
 waveforms and priors can be wrong in the same way in both.
 
-**The statistics.** A set has few walkers, so the spread between them says little. A difference is
-measured with what each walker does by itself: its *width* is the standard deviation within the
+**R-hat** compares how far the walkers are from each other with how much each one moves. It is 1 if they
+cannot be told apart. This is the version of Vehtari et al. (2021, https://doi.org/10.1214/20-BA1221),
+which ArviZ has too: every walker is cut into two halves, so that a slow drift shows up, the values are
+replaced by their ranks, so that outliers do no harm, and the widths are compared as well as the means.
+With few independent draws, chance alone moves the walkers apart, so the limit for a large R-hat depends
+on them: with four walkers 1.64 for 10 draws per walker, 1.05 for 100, and never below :data:`RHAT`.
+Because of the ranks, R-hat hardly grows any more once a walker is a few widths away, and one walker of
+many changes it little. So the distance of the farthest walker from the others is given too, and counts by
+itself, by the rule of the next paragraph. Walkers that all sample the same distribution are reported in
+about one of 1,000 parameters when the chains are slow, and in far fewer otherwise.
+
+**The statistics of two sets.** A set has few walkers, so the spread between them says little. A
+difference is measured with what each walker does by itself: its *width* is the standard deviation within the
 walkers, and its *error* follows from the number of independent draws, that is from the
 autocorrelation. A difference is reported when it is more than :data:`SHIFT` widths and more than
 :data:`SURE` errors. With fewer than :data:`FEW` independent draws per walker, no such statement is
@@ -37,6 +52,7 @@ Example:
         from lisatools.globalfit.compare import compare_walkers
 
         run = lisatools.open_store("my_run_testing.h5")
+        print(run.convergence())                            # all walkers together
         found = compare_walkers(run, [0, 1], walkers_b=[2, 3])
         print(found)
         found.parameters[found.parameters.verdict == "differs"]
@@ -49,9 +65,13 @@ import json
 import typing
 
 import numpy as np
+from scipy.special import ndtri
+from scipy.stats import chi2, rankdata
 
-from .hdfbackend import GBHDFBackend
 from .store import _NOISE, NotInStore, Store, _slice, open_store
+
+__all__ = ["Comparison", "Convergence", "compare_walkers", "convergence", "effective_draws",
+           "independent_draws", "r_hat"]
 
 #: A difference matters from this many posterior widths on ...
 SHIFT = 0.5
@@ -61,6 +81,8 @@ SURE = 6.0
 FEW = 10.0
 #: The widths of the two sets differ from this ratio on.
 WIDER = 1.5
+#: An R-hat up to this is never large.
+RHAT = 1.01
 #: A set has a source that is there in this share of its draws, and has it not below the second.
 HAS, LACKS = 0.5, 0.1
 #: The edges of the frequency bands, in mHz.
@@ -80,9 +102,66 @@ _SAME_SIGNAL = {"gb": ("phi0", np.pi, _TURN), "vgb": ("phi0", np.pi, _TURN),
                 "sobbh": ("phi0", np.pi / 2, np.pi), "mbh": ("phi_ref", np.pi / 2, np.pi)}
 
 
+_ONE_RUN = ("These walkers belong to one run. They started alike and share proposals, so they are "
+            "not\nindependent: agreement proves little, a difference is a clear sign.")
+_ONE_WALKER = ("One walker: R-hat compares only its two halves. It cannot show that the walker is in a "
+               "wrong place.")
+
+
 # ----------------------------------------------------------------------
-# The result
+# The results
 # ----------------------------------------------------------------------
+
+
+#: How the columns of the next table are printed.
+_DIGITS = {"mean_": ".7g", "width_": ".2g", "rhat": ".3f", "ess": ".0f", "draws": ".0f", "shift": ".2g"}
+
+
+@dataclasses.dataclass
+class Convergence:
+    """What :func:`convergence` found. ``print`` gives the summary.
+
+    Attributes:
+        walkers: What was read, as text.
+        table (pandas.DataFrame): One row for the log-likelihood, for the number of sources of every
+            branch in which it changes, and for each parameter of each source. ``mean_0`` and ``width_0``
+            are the mean and the standard deviation of walker 0, and so on. ``rhat`` is R-hat, and ``ess``
+            the number of independent draws of all walkers together, both as in ArviZ. ``draws`` is the
+            number of independent draws of one walker, looked at by itself: if the walkers sit in
+            different places, ``ess`` stays small however long they run, and ``draws`` grows.
+            ``walker`` is the one farthest from the others, and ``shift`` its distance from their mean, in
+            posterior widths. The ``verdict`` is ``"same"``, ``"differs"`` (R-hat or the shift is larger
+            than by chance), ``"too slow"`` (fewer than :data:`FEW` independent draws per walker, and no
+            walker is so far away that this is enough) or ``"stuck"`` (a walker never moved).
+        notes: What was left out, and why.
+    """
+
+    walkers: str
+    table: typing.Any
+    notes: list
+
+    def __str__(self):
+        table, number = self.table, sum(name.startswith("mean_") for name in self.table)
+        order = {"stuck": 0, "differs": 1, "too slow": 2, "same": 3}
+        shown = table
+        if len(table) > 24:
+            shown = table.loc[table.assign(order=table.verdict.map(order)).sort_values(
+                ["order", "rhat"], ascending=[True, False]).index]
+        if number > 4:          # too wide for a screen
+            shown = shown[[name for name in shown if not name.startswith(("mean_", "width_"))]]
+        lines = [self.walkers, "", _ONE_RUN if number > 1 else _ONE_WALKER, "",
+                 _text(shown, 24, _DIGITS), ""]
+        lines += [f"Note: {note}" for note in self.notes]
+        rows = {verdict: table[table.verdict == verdict] for verdict in order}
+        for verdict, words in (
+                ("stuck", "A walker never moved in these"), ("differs", "The walkers differ"),
+                ("too slow", f"Too slow to tell, below {FEW:.0f} independent draws per walker")):
+            if len(rows[verdict]):
+                lines.append(f"{words}: " + _names(rows[verdict].drop_duplicates(["branch", "source"])))
+        if len(rows["same"]) == len(table):
+            lines.append("No difference found. This is needed, but it is no proof: walkers that are all "
+                         "wrong\nin the same way agree too.")
+        return "\n".join(lines)
 
 
 @dataclasses.dataclass
@@ -200,13 +279,15 @@ class Comparison:
 
 
 def _names(sources, most=8):
-    names = [f"{row.branch} {row.source}" for row in sources.itertuples()]
+    names = [f"{row.branch} {row.source}" if row.source != "" else f"number of {row.branch}"
+             if row.branch else "log-likelihood" for row in sources.itertuples()]
     return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
-def _text(table, most=None):
+def _text(table, most=None, digits=None):
     shown = table if most is None else table.head(most)
-    exact = {name: lambda x: f"{x:.8g}" for name in ("mean_a", "mean_b") if name in shown}
+    exact = {name: lambda x, form=form: format(x, form) for name in shown
+             for start, form in (digits or {"mean_": ".8g"}).items() if name.startswith(start)}
     text = shown.to_string(index=False, float_format=lambda x: f"{x:.4g}", na_rep="",
                            formatters=exact)
     lines = ["  " + line for line in text.split("\n")]
@@ -299,6 +380,85 @@ def _shifts(a, b) -> dict:
     return {"shift": shift, "error": error, "wider": ratio, "draws": draws, "verdict": verdict,
             "farthest": farthest, "mean_a": means[in_a].mean(axis=0),
             "mean_b": means[~in_a].mean(axis=0), "width": width(slice(None))}
+
+
+def _scores(values):
+    """The ranks of all numbers ``[draw, walker, quantity]`` together, as draws of a unit Gaussian."""
+    ranks = rankdata(values.reshape(-1, values.shape[-1]), axis=0)
+    return ndtri((ranks - 0.375) / (len(ranks) + 0.25)).reshape(values.shape)
+
+
+def _halves(chains):
+    """The first and the second half of each walker as walkers of their own."""
+    chains = np.stack(chains, axis=1)
+    half = len(chains) // 2
+    return np.concatenate([chains[:half], chains[-half:]], axis=1)
+
+
+def r_hat(chains) -> np.ndarray:
+    """R-hat of each quantity: rank-normalized, of split chains, for the means and for the widths.
+
+    The same as ``arviz.rhat``; see the module.
+
+    Args:
+        chains: One array ``[draw, quantity]`` per walker, all of one length.
+
+    Returns:
+        np.ndarray: One number per quantity. 1 if the walkers cannot be told apart.
+    """
+    halves = _halves(chains)
+    size = len(halves)
+
+    def ratio(values):
+        between = values.mean(axis=0).var(axis=0, ddof=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.sqrt(between / values.var(axis=0, ddof=1).mean(axis=0) + (size - 1) / size)
+
+    folded = np.abs(halves - np.median(halves, axis=(0, 1)))
+    return np.maximum(ratio(_scores(halves)), ratio(_scores(folded)))
+
+
+def effective_draws(chains) -> np.ndarray:
+    """How many independent draws all walkers together are worth, for the mean of each quantity.
+
+    The same as ``arviz.ess``, the "bulk" effective sample size: the autocorrelation of the ranks, summed
+    up to where its pairs become negative (Geyer). Walkers that disagree count as a long correlation. For
+    one walker by itself, see :func:`independent_draws`.
+
+    Args:
+        chains: One array ``[draw, quantity]`` per walker, all of one length.
+
+    Returns:
+        np.ndarray: One number per quantity.
+    """
+    scores = _scores(_halves(chains))
+    size, many = scores.shape[:2]
+    power = np.abs(np.fft.rfft(scores - scores.mean(axis=0), 2 * size, axis=0)) ** 2
+    products = np.fft.irfft(power, 2 * size, axis=0)[:size].mean(axis=1) / size
+    total = products[0] + scores.mean(axis=0).var(axis=0, ddof=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        measured = 1 - (products[0] * size / (size - 1) - products) / total
+    measured[0] = 1.0
+    pairs = measured[:size // 2 * 2].reshape(size // 2, 2, -1)
+    summed = pairs.sum(axis=1)
+    last = max(0, (size - 3) // 2)          # as in ArviZ: without the longest lags
+    enough = summed[:last + 1] <= 0
+    enough[last] = True
+    stop = enough.argmax(axis=0)
+    inside = np.arange(len(summed))[:, None] < stop
+    time = 2 * np.where(inside, np.minimum.accumulate(summed, axis=0), 0.0).sum(axis=0) - 1
+    each = np.arange(len(stop))
+    even = pairs[stop, 0, each]             # of the first pair that is not summed
+    time += np.where(summed[stop, each] < 0, np.maximum(even, 0.0), even)
+    return size * many / np.maximum(time, 1 / np.log10(size * many))
+
+
+def _by_chance(draws, walkers):
+    """The R-hat that walkers of one distribution hardly ever exceed, see the module."""
+    halves = 2 * walkers
+    spread = chi2.ppf(1 - 1e-4, halves - 1) / (halves - 1)
+    # The last factor is the one of _error.
+    return np.maximum(RHAT, np.sqrt(1 + 2 * spread / draws * (1 + 4 / draws) ** 2))
 
 
 def _error(a, b, draws):
@@ -396,15 +556,115 @@ def _check(run, walkers):
     return walkers
 
 
-def _periods(run, branch):
-    known = {name: _PERIODS[name] for name in run[branch].parameters()
+def _periods(run, branch, basis="sampling"):
+    known = {name: _PERIODS[name] for name in run[branch].parameters(basis)
              if name in _PERIODS and branch in _STOCK}
+    if basis == "physical" and run[branch].transform is not None:
+        return known
     try:
         table = run[branch].priors().period
         known.update({name: period for name, period in table.items() if period == period})
     except NotInStore:
         pass
     return known
+
+
+# ----------------------------------------------------------------------
+# All walkers of one store
+# ----------------------------------------------------------------------
+
+
+def convergence(run, walkers=None, *, discard=None, basis="sampling") -> Convergence:
+    """How well the walkers of one store agree, for every parameter of every source.
+
+    Galactic binaries are left out: they come and go, so a slot is not one source, and an R-hat of a slot
+    means nothing. What has a meaning is their number, which is in the table. To compare the binaries
+    themselves, use :func:`compare_walkers`.
+
+    Args:
+        run: A :class:`~lisatools.globalfit.store.Store` or its file.
+        walkers: A list of walkers. ``None`` means all of them.
+        discard: Leave out this many iterations at the beginning. By default, the second half of the
+            last stage is used (of the store, if that stage is still short).
+        basis: ``"sampling"`` or ``"physical"``, see :meth:`~lisatools.globalfit.store.Branch.samples`.
+
+    Returns:
+        Convergence: The table, and with ``print`` a summary.
+
+    Raises:
+        ValueError: There are fewer than four iterations.
+    """
+    run = _open(run)
+    chosen = _Set(run, _check(run, run._walkers() if walkers is None else walkers),
+                  _first_row(run, discard))
+    if len(chosen.rows) < 4:
+        raise ValueError("There are fewer than four iterations.")
+
+    def whole(table):
+        return list(table[chosen.walkers].to_numpy(float).T[:, :, None])
+
+    rows = _agreement("", "", ["log_like"], whole(run.log_like(chosen.first)), {}, chosen.walkers)
+    parameters, notes = [], []
+    for name, branch in run.items():
+        number = branch.n_sources(chosen.first)
+        counts = number[chosen.walkers].to_numpy()
+        if np.ptp(counts):
+            rows += _agreement(name, "", ["n_sources"], whole(number), {}, chosen.walkers)
+        if not branch._slots_are_sources(counts):
+            notes.append(f"the sources of {name} come and go, so a slot is not one source and has no "
+                         "R-hat. Look at their number; compare_walkers links them by frequency.")
+            continue
+        try:
+            names, periods = branch.parameters(basis), _periods(run, name, basis)
+            chains = chosen.chains(name, range(branch.nleaves_max))
+            full = max(len(chain) for each in chains.values() for chain in each)
+            for leaf, each in chains.items():
+                lengths = {len(chain) for chain in each}
+                if lengths == {0}:
+                    continue
+                if lengths != {full} or full < 4:
+                    notes.append(f"{name} {leaf} is not there in every iteration of every walker, and "
+                                 "is left out.")
+                    continue
+                if basis == "physical":
+                    each = [branch._to_physical(chain, np.full(full, leaf)) for chain in each]
+                each, turns = _turned(name, names, each, periods)
+                parameters += _agreement(name, leaf, names, each, turns, chosen.walkers)
+        except NotInStore as problem:
+            notes.append(f"{name} is left out: {problem}")
+    return Convergence(chosen.describe(), run._pandas.DataFrame(rows + parameters), notes)
+
+
+def _agreement(branch, source, names, chains, periods, walkers):
+    """The rows of :attr:`Convergence.table` for some quantities, ``[draw, quantity]`` per walker."""
+    moved = np.array([np.ptp(chain, axis=0) > 0 for chain in chains])
+    means = np.array([chain.mean(axis=0) for chain in chains])
+    widths = np.array([chain.std(axis=0) for chain in chains])
+    rhat, ess = r_hat(chains), effective_draws(chains)
+    # Two estimates. The first is also right if the walkers disagree. If they agree, the second scatters
+    # less, and if not, it is too small.
+    draws = np.fmax(independent_draws(chains), ess / len(chains))
+    # A number of sources that stays the same is no defect, but it may be another one in each walker.
+    still = ~moved.all(axis=0) if source != "" else ~moved.any(axis=0) & (np.ptp(means, axis=0) > 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        others = (means.sum(axis=0) - means) / (len(means) - 1)
+        shifts = (means - others) / np.sqrt(np.mean(widths**2, axis=0))
+        farthest = np.abs(shifts).argmax(axis=0)
+        shift = shifts[farthest, np.arange(len(names))]
+        far = (np.abs(shift) > SHIFT) & (np.abs(shift) > SURE * _error(chains[:1], chains[1:], draws))
+    verdict = np.select(
+        [still, far, draws < FEW, rhat > _by_chance(draws, len(chains))],
+        ["stuck" if source != "" else "differs", "differs", "too slow", "differs"], "same")
+    rows = []
+    for i, name in enumerate(names):
+        turn = periods.get(name)
+        rows.append({
+            "branch": branch, "source": source, "parameter": name,
+            **{f"mean_{w}": mean % turn if turn else mean for w, mean in zip(walkers, means[:, i])},
+            **{f"width_{w}": width for w, width in zip(walkers, widths[:, i])},
+            "rhat": rhat[i], "ess": ess[i], "draws": draws[i], "verdict": verdict[i],
+            "walker": walkers[farthest[i]], "shift": shift[i]})
+    return rows
 
 
 # ----------------------------------------------------------------------
@@ -502,8 +762,7 @@ def _same_data(run_a, run_b):
 
 def _independence(a, b, one_store):
     if one_store:
-        return ("These walkers belong to one run. They started alike and share proposals, so they are "
-                "not\nindependent: agreement proves little, a difference is a clear sign.")
+        return _ONE_RUN
     seeds = a.seeds(), b.seeds()
     if not all(seeds):
         return ("Two runs. At least one store does not say its random seed. If the seeds differ, this "
@@ -577,8 +836,7 @@ def _sources(a, b, branch, draws, bands, counts, notes):
                          f"{b.run[branch].parameters()}.")
     periods = _periods(a.run, branch)
     live = [each.run[branch].n_sources(each.first)[each.walkers].to_numpy() for each in (a, b)]
-    if isinstance(source.backend, GBHDFBackend) and any(
-            value.min() < each.run[branch].nleaves_max for value, each in zip(live, (a, b))):
+    if not all(each.run[branch]._slots_are_sources(value) for value, each in zip(live, (a, b))):
         return (*_binaries(a, b, branch, draws, bands, counts, notes), periods)
     names = source.parameters()
     chains = [each.chains(branch, range(each.run[branch].nleaves_max)) for each in (a, b)]
