@@ -43,9 +43,10 @@ from datetime import datetime
 import numpy as np
 import h5py
 import matplotlib
-from lisatools.utils.env_register import read_env
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+
+from lisatools.utils.env_register import read_env
 
 
 # KEPT HERE, NOT IMPORTED FROM ._logs -- and that is load-bearing.

@@ -42,7 +42,7 @@ def main() -> int:
         )
     if _env_flag("COMBINED_SMOKE"):
         _apply_smoke_defaults()
-        print("[combined] SMOKE mode: shrunk axes, GB_DEBUG + VGB_DEBUG on.",
+        print("[combined] SMOKE mode: shrunk axes, GB_DEBUG on.",
               flush=True)
 
     # DEDICATED MONITOR RANK (GF_MONITOR_RANK=1, 2026-10-04). FIRST, before

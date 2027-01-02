@@ -93,7 +93,6 @@ except (ModuleNotFoundError, ImportError):
 
     cp_gaussian_filter1d = np_gaussian_filter1d
 
-
 from . import detector as lisa_models
 from . import _unequal_arm_expressions as _ua_expr
 from ._unequal_arm_fused import unequal_arm_tdi2_unit_covariances

@@ -1,7 +1,6 @@
 """The recipe of a composed fit as text."""
 from __future__ import annotations
 
-
 from .moves import FixedIterationStop, GatedNoiseSearch, JointMaxLogLSearch
 from .settings import _source_ids_from_env
 from ...utils.env_register import read_env

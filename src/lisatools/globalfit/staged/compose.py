@@ -16,7 +16,6 @@ anew for every stage.
 """
 from __future__ import annotations
 
-
 from lisatools.globalfit.recipe import Move, Recipe, Stage
 
 from .moves import FixedIterationStop, GatedNoiseSearch, JointMaxLogLSearch

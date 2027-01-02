@@ -1,7 +1,6 @@
 """The moves and the stop rule that only the staged run has."""
 from __future__ import annotations
 
-
 from lisatools.globalfit.moves.globalfitmove import Move
 from lisatools.utils.env_register import read_env
 

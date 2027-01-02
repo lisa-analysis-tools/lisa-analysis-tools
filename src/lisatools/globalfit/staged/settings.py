@@ -184,7 +184,6 @@ def _apply_smoke_defaults() -> None:
         "FSTAT_CKPT_SECS": "15",   # so checkpointing actually fires
         # --- verification ---
         "GB_DEBUG": "1",
-        "VGB_DEBUG": "1",
         # ONE band: unset renders a WDM tile per source per block.
         "GB_DEBUG_PLOT_BAND": "1",
         "GB_DEBUG_PLOT_WALKER": "0",

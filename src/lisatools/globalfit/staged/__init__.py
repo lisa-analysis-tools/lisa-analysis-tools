@@ -57,7 +57,7 @@ Run (one GPU)::
     export MOJITO_DATA_PATH=/path/to/L1 USE_GPU=1 GPU_BACKEND=cuda12x GPUS=0
     NITER=100 NWALKERS=16 lisatools_globalfit
 
-Smoke mode (COMBINED_SMOKE=1) shrinks every axis and turns the GB/VGB debug
+Smoke mode (COMBINED_SMOKE=1) shrinks every axis and turns the GB debug
 verifications on -- see the knob table at the bottom of this docstring.
 
 Key env knobs::
@@ -71,7 +71,7 @@ Key env knobs::
     SOURCE_TYPES         comma list (default "NOISE,GB,VGB")
     NITER, NWALKERS      sampler shape
     GB_NTEMPS, VGB_NTEMPS, PSD_NTEMPS     per-branch ladders
-    GB_DEBUG=1, VGB_DEBUG=1               residual round-trip verification
+    GB_DEBUG=1           residual round-trip verification
     GB_DEBUG_PLOT_BAND   ONE band index -- unset means EVERY band, which at
                          ~1150 cells renders thousands of figures per proposal
     GB_WARM_START_COMPONENTS  warm-start components npz (workstream B):
