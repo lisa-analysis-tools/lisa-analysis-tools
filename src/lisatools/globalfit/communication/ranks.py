@@ -59,6 +59,7 @@ import enum
 import hashlib
 import math
 import os
+import platform
 import sys
 import threading
 import traceback
@@ -151,7 +152,8 @@ class RankPlacement:
     """Where one rank sits: role, node, devices and walker block.
 
     Built by :func:`build_layout` (one per rank of the run communicator) and
-    stored in :attr:`WalkerBlockLayout.placements`.
+    stored in :attr:`WalkerBlockLayout.placements`. An operator finds the one of
+    its own rank in ``ctx.placement`` and ``model.placement`` (:func:`placement_here`).
 
     Attributes:
         rank: Rank in the run communicator.
@@ -161,6 +163,7 @@ class RankPlacement:
             shared-memory ``Split_type``).
         w0: First walker of the rank's block (``0`` for SAVER / SPARE).
         w1: One past the last walker of the block (``0`` for SAVER / SPARE).
+        n_compute: How many ranks compute, this one included. ``1`` in one process.
     """
 
     rank: int
@@ -169,7 +172,9 @@ class RankPlacement:
     local_index: int
     #: the rank's device list in the per-node pool's numbering (empty on CPU);
     #: several ranks list the same device when ranks_per_gpu > 1. SAVER /
-    #: SPARE ranks list one device they build on and then release.
+    #: SPARE ranks list one device they build on and then release. In the
+    #: placement of an operator: the numbers that this process uses, see
+    #: :func:`placement_here`.
     devices: tuple
     #: this rank's index among the ranks sharing its device
     device_slot: int
@@ -179,6 +184,41 @@ class RankPlacement:
     block_index: int = 0
     #: this rank's position among the R ranks sharing that block (lead = 0)
     replica_index: int = 0
+    #: how many ranks compute, the head included (:attr:`WalkerBlockLayout.n_compute`)
+    n_compute: int = 1
+
+
+def placement_here(layout, rank, *, nwalkers, gpus=None) -> RankPlacement:
+    """The :class:`RankPlacement` of this process, as an operator gets it. There always is one.
+
+    It is the entry of ``rank`` in the layout, with one difference: ``devices`` are the
+    numbers by which this process knows its GPUs, as in ``AnalysisContainerArray.gpus``.
+    The layout has the numbers of the node. They differ where each rank sees its own GPU
+    only (:func:`select_rank_device`): the second of two ranks has device 1 of the node,
+    and calls it 0.
+
+    Args:
+        layout (WalkerBlockLayout or None): The run layout. ``None``: one process.
+        rank (int or None): This process's rank in the run communicator.
+        nwalkers (int): All walkers of the fit.
+        gpus (Sequence[int], optional): The devices of this process. Default ``None``
+            is the CPU.
+
+    Returns:
+        RankPlacement: Without a layout: one rank, which has all walkers and ``gpus``.
+
+    Example:
+        >>> from lisatools.globalfit.communication.ranks import placement_here
+        >>> here = placement_here(None, None, nwalkers=4, gpus=[0, 1])
+        >>> here.n_compute, here.rank, here.w0, here.w1, here.devices
+        (1, 0, 0, 4, (0, 1))
+    """
+    devices = tuple(int(gpu) for gpu in (gpus or ()))
+    placements = getattr(layout, "placements", None)
+    if placements is None or rank is None:
+        return RankPlacement(rank=0, role=RankRole.HEAD, node=platform.node(), local_index=0, devices=devices,
+                             device_slot=0, w0=0, w1=int(nwalkers))
+    return dataclasses.replace(placements[int(rank)], devices=devices)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -983,7 +1023,8 @@ def build_layout(
             if role in (RankRole.SAVER, RankRole.SPARE):
                 # builds on a device like everyone else, then releases it
                 devices = (pool[local_index % len(pool)],) if pool else ()
-                placements[r] = RankPlacement(r, role, node, local_index, devices, 0, 0, 0)
+                placements[r] = RankPlacement(r, role, node, local_index, devices, 0, 0, 0,
+                                              n_compute=n_compute)
                 continue
             i = comp_here.index(r)
             if not pool:
@@ -1002,7 +1043,7 @@ def build_layout(
             w0, w1 = bi * block, (bi + 1) * block
             placements[r] = RankPlacement(
                 r, role, node, local_index, devices, slot, w0, w1,
-                block_index=bi, replica_index=ri,
+                block_index=bi, replica_index=ri, n_compute=n_compute,
             )
     _refuse_devices_beyond_walkers(placements, len(compute), nwalkers, gpu_routing)
     if k_explicit is not None:

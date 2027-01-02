@@ -204,7 +204,7 @@ residual twice.
 | `own branches` | the other sources stay | with `residual=`: a change of a source that the operator was not handed |
 | `restart` | the run goes on from its file as if it had not stopped | a counter, a step size or a cache in the operator, without [`for_restart`](three_ways_in.md#what-your-sampler-promises); random numbers that are not from `model.random` |
 | `walkers` | each walker uses its own residual and noise | walker 0 in the place of `w` |
-| `ranks` | four ranks with one walker each do the same as one process | a mean over the walkers |
+| `ranks` | four ranks with one walker each do the same as one process | a mean over the walkers; the number of a walker in the whole fit in the place of its row, [`model.placement.w0 + w`](ranks_and_gpus.md) instead of `w` |
 | `no data` | without information in the data, the sampler gives back the prior | a step that is not as likely as the step back; the edges of the prior; a forgotten ratio of priors |
 | `data` | with data, it gives back the posterior | a factor in the log-likelihood; the residual of another walker; a source that is put back twice |
 

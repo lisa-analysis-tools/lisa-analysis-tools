@@ -13,6 +13,8 @@ for name, description in erebor.get_stock_options():
     print(f"{name:25s} {description[:90]}")
 ```
 
+Packages that are installed beside lisatools can [add fits of their own](#a-ready-made-fit-of-your-own) to this list.
+
 The names that end in `_lite` are small versions for a laptop. This page uses `noise_only_lite`, which
 fits the instrument noise and the galactic foreground to simulated data in a few seconds.
 
@@ -373,3 +375,31 @@ Most of these changes are refused before the first step, with a message that nam
 `Cannot resume ...: it was made with 6 walkers, and this run has 4`. Start a new folder then. One thing is not refused:
 if the number of temperatures of a *source* differs, the run goes on with the one in the store, and a warning in
 the log says so.
+
+## A ready-made fit of your own
+
+A group that uses the same settings again and again can put them into a function, in a small Python package of its own:
+
+```py
+# my_package/fits.py
+from lisatools.globalfit.stock import erebor
+
+
+def quick_noise(**settings):
+    """The noise of simulated data, in five iterations."""
+    fit = erebor.get_stock("noise_only_lite", data_mode="synthetic", **settings)
+    fit.general.num_iterations = 5
+    return fit                                       # not built
+```
+
+The `pyproject.toml` of the package gives it a name:
+
+```toml
+[project.entry-points."lisatools.stock"]
+quick_noise = "my_package.fits:quick_noise"
+```
+
+Where the package is installed, `erebor.get_stock_options()` lists this fit with the first line of its docstring,
+`erebor.get_stock("quick_noise", nwalkers=6)` makes it, and `run_global.py --stock quick_noise` starts it. lisatools imports the package
+when somebody asks for the list, or for a name that lisatools does not have. If that fails, or if the name is
+taken, a warning says so, and everything else works as before.

@@ -32,7 +32,7 @@ Command fields:
 - ``op`` (str): the operation. Builtins answered by :class:`ComputeService`
   itself: :data:`STOP_OP` (leave the loop, no reply), :data:`PING_OP`
   (layout digest), and the ones ``GlobalFit.prepare_compute`` installs:
-  :data:`LIKELIHOOD_OP`, :data:`RESIDUAL_HASH_OP` and
+  :data:`LIKELIHOOD_OP`, :data:`RESIDUAL_HASH_OP`, :data:`RUN_ON_RANKS_OP` and
   ``residual_snapshot.RESIDUAL_SNAPSHOT_OP``. Any other op is routed to
   ``move.gf_serve(op, payload, clock, model)`` of the move named below.
 - ``move`` (str or None): the move name; together with ``clock["stage"]``
@@ -62,7 +62,9 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import inspect
 import logging
+import pickle
 import time
 import traceback
 
@@ -86,6 +88,8 @@ LIKELIHOOD_OP = "likelihood"
 OPERATORS_OP = "operators"
 #: builtin: sha1 of the rank's residual buffers (replica agreement check)
 RESIDUAL_HASH_OP = "residual_hash"
+#: builtin: call a function that the rank has (see run_on_ranks)
+RUN_ON_RANKS_OP = "run_on_ranks"
 
 
 class RemoteWorkerError(RuntimeError):
@@ -144,6 +148,145 @@ def concat_blocks(results, layout):
         leads = (layout.head_rank,) if getattr(layout, "replica_mode", False) \
             else layout.compute_ranks
     return np.concatenate([np.atleast_1d(np.asarray(results[r])) for r in leads])
+
+
+def run_on_ranks(model, fn, payload_per_rank) -> list:
+    """Call ``fn(payload, model)`` on every rank that computes, and collect what it returns.
+
+    For an operator that has work of its own to share out, such as a table of many
+    templates. In ``propose``: ``model.run_on_ranks(fn, payload_per_rank)``. To update
+    the walkers of a rank there is no need for it: a function operator runs on every rank
+    already.
+
+    It is called on the first rank, between the steps of the other operators: in an operator
+    that was added with ``on="head"``, or in the method ``fanout_prepare_state`` of a class
+    with :class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`. In one process
+    it is one call of ``fn``.
+
+    Args:
+        model (GlobalFitInfo): What ``propose`` was given.
+        fn (Callable): A method of the operator (or of the object whose method the operator
+            is), or a function at the top level of a file. Every rank has built the
+            same fit and uses its own ``fn``; only the name travels. What a method stores in
+            ``self`` stays on its rank. ``fn`` computes, and leaves the residuals as they are.
+        payload_per_rank (Sequence): One payload for each of the ``model.placement.n_compute``
+            ranks, in their order. Payloads and results are pickled: NumPy arrays, not arrays
+            on a GPU. The walkers are in the order of the ranks, so
+            ``np.split(x, model.placement.n_compute)`` of an array with a row for each walker
+            gives every rank the rows of its own, if no two ranks share a walker.
+
+    Returns:
+        list: What ``fn`` returned on each rank, in the order of the ranks.
+
+    Raises:
+        ValueError: The number of payloads is wrong, the other ranks cannot find ``fn``, or it
+            has changed a residual (in one process; else see below).
+        RuntimeError: Called while the ranks are at work, so by an operator that runs on every
+            rank.
+        RemoteWorkerError: ``fn`` failed on one of several ranks. It has the number of the rank
+            and the text of the error. All ranks have answered then, and wait for the next step.
+
+    Example:
+        .. code-block:: python
+
+            class Table:
+                def make(self, model, state):                  # on the first rank
+                    n = model.placement.n_compute
+                    parts = model.run_on_ranks(self.part, np.array_split(self.points, n))
+                    self.table = np.concatenate(parts)
+
+                def part(self, points, model):                 # on every rank
+                    return [value(x) for x in points]
+
+            fit.add_operator(Table().make, on="head")
+    """
+    fanout, n_compute, payloads = model.fanout, model.placement.n_compute, list(payload_per_rank)
+    if len(payloads) != n_compute:
+        raise ValueError(f"run_on_ranks needs one payload for each rank that computes. There are {n_compute} "
+                         f"(model.placement.n_compute), and {len(payloads)} payloads.")
+    if fanout is None or fanout.single:
+        _address(fn, None)
+        return [_only_compute(fn, payloads[0], model)]
+    if not fanout.is_head or fanout.in_command:
+        raise RuntimeError(
+            "run_on_ranks was called while all ranks are at work. An operator runs on every rank unless it was added "
+            'with on="head", and only there, on the first rank, it can share out work. A class with WalkerFanoutMixin '
+            "can do it in its method fanout_prepare_state.")
+    ranks, address = fanout.layout.compute_ranks, _address(fn, fanout.registry)
+    payloads = dict(zip(ranks, payloads))
+
+    def here(command, _model):
+        try:
+            return _only_compute(fn, command["payload"], model)
+        except Exception as error:  # the same type as for the other ranks
+            raise RemoteWorkerError(fanout.rank, RUN_ON_RANKS_OP, fn.__qualname__, _in_words(error)) from error
+
+    return fanout.run(
+        RUN_ON_RANKS_OP,
+        move=fn.__qualname__,
+        per_rank_payload=lambda rank, w0, w1: {"fn": address, "payload": payloads[rank]},
+        local_body=here,
+        merge=lambda results: [results[rank] for rank in ranks],
+    )
+
+
+def answer_run_on_ranks(registry, command, model):
+    """The part of a compute rank in :func:`run_on_ranks`: find ``fn`` here, and call it."""
+    fn = command["fn"]
+    if isinstance(fn, tuple):
+        key, which, name = fn
+        fn = getattr(_owners(registry[key])[which], name)
+    return _only_compute(fn, command["payload"], model)
+
+
+def _owners(operator):
+    """The objects whose methods an operator can share out: itself, and the one of its function."""
+    fn = getattr(operator, "fn", None)
+    return operator, getattr(fn, "__self__", fn)
+
+
+def _address(fn, registry):
+    """What is sent in place of ``fn``, by which the other ranks find their own."""
+    if inspect.ismethod(fn) and not inspect.isclass(fn.__self__):
+        if registry is None:  # one process
+            return None
+        for key, operator in registry.items():
+            for which, owner in enumerate(_owners(operator)):
+                if isinstance(key, tuple) and owner is fn.__self__:
+                    return key, which, fn.__name__
+        problem = f"and {type(fn.__self__).__name__} is no operator of this fit"
+    else:
+        try:
+            if inspect.isroutine(fn):
+                pickle.dumps(fn)  # of a function it stores the name
+                return fn
+            problem = f"and this is a {type(fn).__name__}"
+        except (pickle.PicklingError, AttributeError) as error:
+            problem = f"and this one is not ({error})"
+    raise ValueError(f"run_on_ranks({getattr(fn, '__qualname__', fn)}, ...): the other ranks have to find it. So it "
+                     f"has to be a method of the operator, or a function at the top level of a file, {problem}.")
+
+
+def _only_compute(fn, payload, model):
+    """``fn(payload, model)``, and an error if it changes a residual: nobody would know."""
+    from ..branchview import residuals_differ
+
+    containers = model.analysis_container_arr
+    before = containers.snapshot_linear_data_arr()
+    try:
+        result = fn(payload, model)
+        changed = residuals_differ(containers, before)
+    finally:
+        containers.restore_linear_data_arr(before)
+    if changed:
+        raise ValueError(f"{fn.__qualname__} changed a residual. What run_on_ranks calls may only compute. To change "
+                         "sources, add an operator: it runs on every rank, for the walkers of this rank.")
+    return result
+
+
+def _in_words(error):
+    """The entry ``error`` of a reply."""
+    return {"type": type(error).__name__, "msg": str(error), "traceback": traceback.format_exc()}
 
 
 def _reply(seq, rank, ok, result, wall_s, error=None):
@@ -308,6 +451,9 @@ class WalkerFanout:
         seq (int): The fan-out counter (see the module docstring).
         last_wait_s (float): Seconds the last :meth:`run` waited on its
             sends.
+        in_command (bool): The ranks are at work on a command; no other can be sent.
+        registry (dict or None): The operators by ``(stage, name)``, for
+            :func:`run_on_ranks` (set by ``GlobalFit`` on the head).
         clock (dict): The clock shipped with every command: ``iteration``,
             ``stage``, ``stage_kind``, ``move``, ``call_index``, ``seq``,
             ``seed_base`` (set by ``GlobalFit`` after the state broadcast).
@@ -356,6 +502,8 @@ class WalkerFanout:
                 )
         self.seq = 0
         self.last_wait_s = 0.0
+        self.in_command = False
+        self.registry = None
         self._stopped = False
         self.clock = {
             "iteration": 0,
@@ -477,6 +625,7 @@ class WalkerFanout:
         self.seq += 1
         clock["seq"] = self.seq
         self.clock.update(clock)
+        self.in_command = True
         requests = []
         sent_workers = []
         wait_s = 0.0
@@ -508,6 +657,7 @@ class WalkerFanout:
             local = local_body(per_rank_payload(self.head, w0, w1), self.model)
             head_wall = time.perf_counter() - t0
         except BaseException:
+            self.in_command = False
             # Drain: a worker that was sent a command WILL reply. If we don't
             # receive it here, it sits in the channel and corrupts the next
             # run()'s bookkeeping (or blocks stop()'s send). A worker that never
@@ -526,6 +676,7 @@ class WalkerFanout:
         replies = {self.head: _reply(self.seq, self.head, True, local, head_wall)}
         for r in self.layout.worker_ranks:
             replies[r] = self.comm.recv(source=self.layout.fanout_rank(r))
+        self.in_command = False
         # seq check FIRST: a stale reply (left over from an earlier, aborted run())
         # must be reported as a sequence error, not misread as a fresh remote failure.
         bad_seq = [rep["rank"] for rep in replies.values() if rep["seq"] != self.seq]
@@ -741,11 +892,7 @@ class ComputeService:
                 result = move.gf_serve(op, cmd.get("payload"), clock, self.model)
             return _reply(seq, self.rank, True, result, time.perf_counter() - t0)
         except Exception as exc:  # noqa: BLE001 - reported to the head, never swallowed
-            error = {
-                "type": type(exc).__name__,
-                "msg": str(exc),
-                "traceback": traceback.format_exc(),
-            }
+            error = _in_words(exc)
             try:
                 if self.logger is not None:
                     self.logger.exception(

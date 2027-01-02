@@ -14,7 +14,8 @@ Modules and entry points:
   device pinning, rank seeds, abort-on-error and stdout prefixes.
 - :mod:`~lisatools.globalfit.communication.fanout`: the head-side
   :class:`WalkerFanout` and the compute-rank :class:`ComputeService` loop,
-  with the command / reply message schemas.
+  with the command / reply message schemas, and :func:`run_on_ranks`, by which an
+  operator shares out work of its own.
 - :mod:`~lisatools.globalfit.communication.walkerslice`: cutting a walker
   block out of a ``GFState`` (:func:`slice_state`) and writing it back
   (:func:`merge_state`).
@@ -42,6 +43,7 @@ from .fanout import (
     RemoteWorkerError,
     WalkerFanout,
     concat_blocks,
+    run_on_ranks,
 )
 from .ranks import (
     GPU_ROUTING_ENV,
@@ -54,6 +56,7 @@ from .ranks import (
     factorize_layout,
     gpu_routing_enabled,
     install_mpi_abort_on_error,
+    placement_here,
     prefix_stdout,
     prepare_rank,
     rank_tag,
@@ -77,6 +80,7 @@ __all__ = [
     "RemoteWorkerError",
     "WalkerFanout",
     "concat_blocks",
+    "run_on_ranks",
     "GPU_ROUTING_ENV",
     "LEGACY_ENV",
     "RankPlacement",
@@ -87,6 +91,7 @@ __all__ = [
     "factorize_layout",
     "gpu_routing_enabled",
     "install_mpi_abort_on_error",
+    "placement_here",
     "prefix_stdout",
     "prepare_rank",
     "rank_tag",
