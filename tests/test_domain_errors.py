@@ -54,5 +54,64 @@ class DomainErrorsTest(unittest.TestCase):
                 call()
 
 
+    def test_signals_that_do_not_fit_their_grid(self):
+        with self.assertRaisesRegex(ValueError, r"N = 1024 samples; got the shape \(3, 1000\)"):
+            TDSignal(np.zeros((3, 1000)), self.td.settings)
+        with self.assertRaisesRegex(ValueError, "no batch"):
+            WDMSignal(np.zeros((2, 3, 32, 32)), self.wdm).wdm_to_fd()
+        short = WDMSettings(Nf=32, Nt=32, dt=5.0, min_time=1000.0, **CPU)
+        with self.assertRaisesRegex(ValueError, "needs all Nt = 32 time pixels; this signal has 7 to 31"):
+            self.td.transform(short).wdm_to_td()
+        with self.assertRaisesRegex(ValueError, "axes .*frequency layer, time.*got the shape"):
+            self.wdm.apply_frequency_layer_mask(np.zeros(32))
+        with self.assertRaisesRegex(ValueError, "the grid FDSettings|the grid TDSettings"):
+            self.td.loglog()
+
+    def test_a_band_without_a_point(self):
+        stft = dict(t0=0.0, dt=640.0, df=1 / 640.0, NT=8, NF=65, **CPU)
+        for make in (lambda **band: FDSettings(N=513, df=1e-4, **band, **CPU), lambda **band: STFTSettings(**stft, **band),
+                     lambda **band: WDMSettings(Nf=32, Nt=32, dt=5.0, **band, **CPU)):
+            for band in (dict(min_freq=2e-2, max_freq=1e-2), dict(min_freq=1.0)):
+                with self.subTest(band=band), self.assertRaisesRegex(ValueError, "min_freq = .* no point of the grid"):
+                    make(**band)
+
+    def test_a_band_that_goes_beyond_the_grid_ends_with_it(self):
+        """The number of bins was counted to ``max_freq``, and no array had it."""
+        stft = STFTSettings(t0=0.0, dt=640.0, df=1 / 640.0, NT=8, NF=65, max_freq=1.0, **CPU)
+        for settings in (FDSettings(N=513, df=self.fd.df, max_freq=1.0, **CPU), stft):
+            with self.subTest(type(settings).__name__):
+                self.assertEqual(settings.basis_shape_active[-1], len(settings.f_arr))
+                self.assertEqual(self.td.transform(settings).arr.shape[-1], len(settings.f_arr))
+
+    def test_a_batch_on_the_whole_grid_is_cut(self):
+        """The cut was along the channels."""
+        batch = np.arange(2 * 3 * 513).reshape(2, 3, 513) * (1.0 + 0j)
+        np.testing.assert_array_equal(FDSignal(batch, self.fd).arr, batch[..., self.fd.active_slice])
+        box = WDMSettings(Nf=32, Nt=32, dt=5.0, min_freq=1e-2, max_freq=5e-2, min_time=500.0, **CPU)
+        batch = np.arange(2.0 * 3 * 32 * 32).reshape(2, 3, 32, 32)
+        np.testing.assert_array_equal(WDMSignal(batch, box).arr,
+                                      batch[..., box.active_slice_f, box.active_slice_t])
+
+    def test_a_part_of_a_time_grid(self):
+        """It came back with the number of samples, the step and the start exchanged."""
+        whole = TDSettings(N=100, dt=5.0, t0=1000.0, **CPU)
+        for index, (n, dt, t0) in ((slice(10, 20), (10, 5.0, 1050.0)), (slice(1, 10, 2), (5, 10.0, 1005.0)),
+                                   ((slice(90, None),), (10, 5.0, 1450.0))):
+            part = whole.get_slice(index)
+            self.assertEqual((part.N, part.dt, part.t0), (n, dt, t0))
+            signal = TDSignal(np.arange(100.0)[None], whole)
+            index = index if isinstance(index, tuple) else (index,)
+            np.testing.assert_array_equal(signal.get_array_slice(index).arr[0] * 5.0 + 1000.0, part.t_arr)
+        self.assertEqual(whole.get_slice(tmin=1050.0, tmax=1100.0).N, 10)
+        for index, error in ((slice(5, 5), ValueError), (slice(9, 2, -1), ValueError), (3, TypeError)):
+            with self.assertRaises(error):
+                whole.get_slice(index)
+
+    def test_signals_and_numbers(self):
+        for call in (lambda: self.td + 1.0, lambda: self.td - np.ones(3), lambda: self.td * "a", lambda: self.td / None):
+            with self.assertRaisesRegex(ValueError, "got (float|ndarray|str|NoneType)"):
+                call()
+
+
 if __name__ == "__main__":
     unittest.main()

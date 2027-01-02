@@ -81,6 +81,15 @@ The lowest frequencies of your fit touch the first layer of the wavelet grid, wh
 has no finite value. Raise `min_freq` to the value in the message. This matters most if you also fit the
 noise.
 
+**`The data of one signal start at t0 = ...`, or `... are on different grids: ...`.**
+Two things that do not belong together: a template and data, or data and noise. The message has both
+values. Make both with the same settings object, and give both the same `t0`, or none. What is compared,
+and what you have to look at yourself, is on the page [Domains](../user/domains.rst).
+
+**`The orbits go from ... s to ... s, and the response from ...`.**
+The orbits do not cover your data. Times of real data count from a date years ago, and those of the
+orbits that come with the package from 0: give them a start, `EqualArmlengthOrbits(t0=...)`.
+
 ## Global fit
 
 Messages of jobs with several processes or GPUs are on the page

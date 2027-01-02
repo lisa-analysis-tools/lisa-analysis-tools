@@ -151,11 +151,11 @@ def _whole_steps(t0: float, t0_data: float, step: float) -> int:
 
 #: What has to be equal in two grids: the steps, each with the number of them, and the numbers of points.
 _GRID_NUMBERS = (
-    ("TDSettings", (("dt", "N"),), ("N",)),
-    ("FDSettings", (("df", "N"),), ("ind_min", "ind_max")),
-    ("STFTSettings", (("dt", "NT"), ("df", "NF")), ("NT", "ind_min", "ind_max")),
     ("WDMSettings", (("data_dt", "N"),),
      ("Nf", "Nt", "ind_min_f", "ind_max_f", "ind_min_t", "ind_max_t")),
+    ("FDSettings", (("df", "N"),), ("ind_min", "ind_max")),
+    ("TDSettings", (("dt", "N"),), ("N",)),
+    ("STFTSettings", (("dt", "NT"), ("df", "NF")), ("NT", "ind_min", "ind_max")),
 )
 
 #: How a message calls them.
@@ -182,14 +182,14 @@ def _grid_difference(a, b) -> Optional[str]:
         return None         # a grid of the user's own; its class has to compare it
     if not isinstance(b, kind):
         return f"one is {name}, the other {_kind_of_grid(b)}"
-    if all(getattr(a, key) == getattr(b, key) for key in numbers) and all(
-        _same_step(getattr(a, step), getattr(b, step), max(getattr(a, size), getattr(b, size)))
-        for step, size in steps
-    ):
+    other = [key for key in numbers if getattr(a, key) != getattr(b, key)]
+    for step, size in steps:
+        one, two = getattr(a, step), getattr(b, step)
+        if one != two and not _same_step(one, two, max(getattr(a, size), getattr(b, size))):
+            other.insert(0, step)
+    if not other:
         return None
-    keys = [step for step, _ in steps] + list(numbers)
-    one, two = (", ".join(f"{_NUMBER_NAMES.get(key, key)} = {getattr(grid, key)}" for key in keys
-                          if getattr(a, key) != getattr(b, key)) for grid in (a, b))
+    one, two = (", ".join(f"{_NUMBER_NAMES.get(key, key)} = {getattr(grid, key)}" for key in other) for grid in (a, b))
     return f"one has {one}, the other {two}"
 
 
@@ -1640,8 +1640,8 @@ class FDSettings(DomainSettingsBase):
     time samples when ``N`` comes from an rFFT). The active band is the bin range
     ``[ind_min, ind_max]``, snapped inward from the requested edges:
     ``ind_min = ceil(min_freq / df)`` (``0`` for ``None``) and
-    ``ind_max = int(max_freq / df)`` (floor; ``N - 1`` for ``None``). The snapped
-    indices are not clipped to the grid. Signal arrays carry only the active band,
+    ``ind_max = int(max_freq / df)`` (floor; ``N - 1``, the last bin, for ``None`` and for
+    anything above it). Signal arrays carry only the active band,
     ``basis_shape_active == (N_active,)``. Coefficients are complex one-sided (FD
     Whittle convention), so :attr:`~DomainSettingsBase.logdet_factor` is ``1.0``.
 
@@ -1764,7 +1764,7 @@ class FDSettings(DomainSettingsBase):
     def max_freq(self) -> Optional[float]:
         """Requested upper band edge (Hz) or ``None``.
 
-        Setting it snaps :attr:`ind_max` to ``int(max_freq / df)`` (``N - 1`` for
+        Setting it snaps :attr:`ind_max` to ``min(N - 1, int(max_freq / df))`` (``N - 1`` for
         ``None``); negative values raise ``ValueError``.
         """
         return self._max_freq
@@ -1778,7 +1778,7 @@ class FDSettings(DomainSettingsBase):
         # set it to the closest frequency bin
         self.max_freq_input = value
         if value is not None:
-            self.ind_max = int(value / self.df)
+            self.ind_max = min(int(value / self.df), self.N - 1)
         else:
             self.ind_max = (self.N - 1)
         self._max_freq = value
@@ -2043,7 +2043,7 @@ class FDSignal(FDSettings, DomainBase):
             omega = i*domega
             window[i] = settings.phitilde(omega)
 
-        raise NotImplementedError
+        raise NotImplementedError("The transforms use the window of the grid, settings.window.")
 
         # normalize
         # for(i=-wdm->Nt/2; i<= wdm->Nt/2; i++) norm += window[abs(i)]*window[abs(i)];
@@ -2401,7 +2401,7 @@ class STFTSettings(DomainSettingsBase):
     ``NT`` contiguous segments of duration ``dt`` starting at ``t0``, each carrying the
     one-sided frequency grid ``arange(0, NF) * df``. The active band is snapped
     like :class:`FDSettings`: ``ind_min = ceil(min_freq / df)`` (``0`` for ``None``) and
-    ``ind_max = int(max_freq / df)`` (``NF - 1`` for ``None``). Signal arrays have
+    ``ind_max = min(NF - 1, int(max_freq / df))`` (``NF - 1`` for ``None``). Signal arrays have
     trailing axes ``(NT, NF_active)``. Usually built from a time array with
     :func:`get_stft_settings` (``NF = nperseg // 2 + 1``, ``df = 1 / dt``).
 
@@ -2563,7 +2563,7 @@ class STFTSettings(DomainSettingsBase):
 
     @property
     def max_freq(self) -> Optional[float]:
-        """Requested upper band edge (Hz); setting it snaps ``ind_max = int(max_freq / df)``."""
+        """Requested upper band edge (Hz); setting it snaps ``ind_max = min(NF - 1, int(max_freq / df))``."""
         return self._max_freq
 
     @max_freq.setter
@@ -2575,7 +2575,7 @@ class STFTSettings(DomainSettingsBase):
         # set it to the closest frequency bin
         self.max_freq_input = value
         if value is not None:
-            self.ind_max = int(value / self.df)
+            self.ind_max = min(int(value / self.df), self.NF - 1)
         else:
             self.ind_max = (self.NF - 1)
         self._max_freq = value
@@ -3544,7 +3544,7 @@ class WDMSettings(DomainSettingsBase):
     # TODO check: keep/remove/document -- raises NotImplementedError on entry; no callers
     def wavelet(self, N: int, in_fd: Optional[bool] = True) -> np.ndarray:
         """Single WDM wavelet (not implemented; raises ``NotImplementedError``)."""
-        raise NotImplementedError
+        raise NotImplementedError("Transform a WDMSignal with a single 1 in it to time instead.")
         # Nt * Nf is even 
         # assert (self.Nt * self.Nf) % 2 == 0
         base_window = self.window[:-1]
@@ -5774,7 +5774,11 @@ class WDMLookupTable(WDMSettings):
         """Absolute table frequencies: one layer of offsets per ``m_diffs`` block (Hz, uniform)."""
         freq_single_layer = self.norm_freq_single_layer + self.f_ref
         f_vals = self.xp.concatenate([freq_single_layer + m_tmp * self.layer_df for m_tmp in self.m_diffs])
-        assert self.xp.allclose(_tmp := self.xp.diff(f_vals), _tmp[0])
+        if not self.xp.allclose(_tmp := self.xp.diff(f_vals), _tmp[0]):
+            raise ValueError(
+                "The frequencies of a lookup table must be evenly spaced: norm_freq_single_layer in equal steps over one "
+                f"layer ({self.layer_df} Hz), and m_diffs in steps of 1."
+            )
         return f_vals
         
     

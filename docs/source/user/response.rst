@@ -34,7 +34,8 @@ The response needs the wave a little before and after each time. So the result i
 
 The sky angles are in the frame of the orbits. ``EqualArmlengthOrbits`` are ecliptic. The global fit runs in ICRS, with
 right ascension and declination, and :class:`~lisatools.detector.L1Orbits` loaded with ``frame="icrs"``. The argument
-``convert_to_ra_dec=True`` of a call is deprecated.
+``convert_to_ra_dec=True`` of a call is deprecated. lisatools cannot see whether two angles are in the wrong frame, see
+:ref:`which-conventions-are-checked`.
 
 This code was the package ``fastlisaresponse`` before version 2.0. Import it from ``lisatools.response`` now.
 

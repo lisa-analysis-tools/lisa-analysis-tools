@@ -884,9 +884,8 @@ class AnalysisContainer:
             return self._slice_wdm_to_template(template)
         else:
             raise NotImplementedError(
-                f"Automatic region slicing not yet implemented for "
-                f"{type(data_settings).__name__}. Ensure template and data "
-                f"have the same shape, or use STFT domain."
+                f"The template is on another grid than the data: {_grid_difference(data_settings, templ_settings)}. "
+                f"In {type(data_settings).__name__} both must be on the same one: template.transform(data.settings)."
             )
 
     def _slice_stft_to_template(
