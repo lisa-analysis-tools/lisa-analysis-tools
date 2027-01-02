@@ -710,6 +710,22 @@ class WalkerBlockWindowTest(unittest.TestCase):
         self.assertEqual(n_start["block0"], n_start["ensemble"] - 1)
         self.assertEqual(n_start["block1"], n_start["ensemble"])
 
+    def test_the_window_stays_over_a_restart(self):
+        """It was placed where the merger was at the first visit, and the merger has moved a little since."""
+        cold = np.stack([_cold(w, 0) for w in range(4)])
+        cold[:, 10] = (LEAF_LAYERS[0] + 0.95) * LAYER
+        moves = [_make_move(_aca(range(4)), 4, scope="walker_max", permute_every=0, adaptive=False) for _ in range(3)]
+        before, after, fresh = moves
+        for move in moves:
+            move._current_leaf = 0
+        before.remove_cold_chain_sources(cold)
+        after.after_restart(*before.for_restart())
+        cold[:, 10] += 0.1 * LAYER
+        for move in moves:
+            move.remove_cold_chain_sources(cold)
+        self.assertEqual(_window_keys(after), _window_keys(before))
+        self.assertNotEqual(_window_keys(fresh), _window_keys(before))
+
 
 class BuilderBodyWidthTest(unittest.TestCase):
     """``SingleSourcePEBuilder`` sizes the move for the state its BODY runs on.

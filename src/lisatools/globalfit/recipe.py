@@ -9289,7 +9289,8 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
         # ladder on the source info and the per-leaf ladders on the sub-state.
         info.betas = betas
         _sub_in = state.sub_states.get(self.branch_name)
-        _fresh = _stored_per_leaf_ladders(_sub_in, int(info.nleaves_max), int(ntemps)) is None
+        _stored = _stored_per_leaf_ladders(_sub_in, int(info.nleaves_max), int(ntemps))
+        _fresh = _stored is None
         betas_all = resolve_resumed_ladders(
             self.branch_name, info, _sub_in,
             betas, ntemps, _configured_betas,
@@ -9380,6 +9381,9 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             **_extra_kwargs,
         )
         move.fanout_branches = [self.branch_name]
+        if not _fresh:
+            # the clock of a ladder goes on with it (after_restart), and not with one that was set anew
+            move.ladders_from_store = np.all(betas_all == _stored, axis=1)
         if _snr_plan is not None:
             # what the construction resolved: per-leaf build SNRs + pending leaves
             move.snr_ladder_plan = _snr_plan

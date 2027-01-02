@@ -921,7 +921,8 @@ def _check_steps(report, lab):
         else:
             reason = ("The move remembers something from one step to the next that is not in the state, for "
                       "example a counter, a step size or a log-likelihood.\nPut it into a sub-state "
-                      "(add_branch(..., sub_state=..., sub_backend=...)), or do without.")
+                      "(add_branch(..., sub_state=..., sub_backend=...)), return it from for_restart(), or do "
+                      "without.")
         report._add("restart", "FAILED", (
             f"{lab.steps} steps in memory and {lab.steps} steps from the file end at different places: "
             + "; ".join(wrong[:3]) + f".\n{reason}"))

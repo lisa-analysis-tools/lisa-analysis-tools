@@ -555,7 +555,7 @@ class HeadWiringTest(_TmpDir):
         buf = sr.WarmSelfBuffer(last_k=4)
         fake = SimpleNamespace(
             _has_saver_rank=lambda: True, save_plot_rank=4,
-            comm=SimpleNamespace(send=lambda *a, **k: None),
+            comm=SimpleNamespace(send=lambda *a, **k: None), for_restart=None,
             filename=os.path.join(self.tmp, "none.h5"), warm_self_buffer=buf)
         st = SimpleNamespace(
             branches={"gb": SimpleNamespace(coords=np.ones((1, NW, 3, 9)),

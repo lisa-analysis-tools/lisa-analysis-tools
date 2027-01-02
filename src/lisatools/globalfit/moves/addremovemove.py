@@ -333,11 +333,16 @@ logger = logging.getLogger(__name__)
 
 
 def _pack_ring(ring) -> dict:
-    """The ``(points, betas)`` of a ring buffer as arrays that keep their shape while it fills."""
-    points, betas = (np.full((ring.maxlen, *np.shape(part)), np.nan) for part in ring[0])
-    for i, (x, b) in enumerate(ring):
+    """The ``(points, betas)`` of a ring buffer as arrays that keep their shape while it fills.
+
+    Entries of another shape than the latest are left out: those from before somebody has given the store
+    another number of walkers or temperatures.
+    """
+    points, betas = (np.full((ring.maxlen, *np.shape(part)), np.nan) for part in ring[-1])
+    entries = [(x, b) for x, b in ring if (np.shape(x), np.shape(b)) == (points.shape[1:], betas.shape[1:])]
+    for i, (x, b) in enumerate(entries):
         points[i], betas[i] = x, b
-    return {"points": points, "betas": betas, "length": len(ring)}
+    return {"points": points, "betas": betas, "length": len(entries)}
 
 
 def _unpack_ring(packed):
@@ -2640,6 +2645,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
     #: Counters, by the name of the attribute. Every rank gets those of the head.
     _CLOCKS = ("_fancy_swap_clock", "_cold_to_hot_clock", "n_cold_to_hot_events", "_snr_ladder_clock",
                "_dbg_step", "_de_iter_count")
+    #: Which sources have the ladder that the store had; set by the builder after a restart.
+    ladders_from_store = ()
     #: What belongs to the table of a source, by the name of its ``{leaf: array}``.
     _TABLE_PARTS = ("_eigen_fisher_sigmas", "_eigen_axis_tune", "_eigen_axis_tally", "_eigen_axis_ctrl")
 
@@ -2652,7 +2659,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         nl = int(self.nleaves_max)
         shared = {
             **{name: int(getattr(self, name, 0)) for name in self._CLOCKS},
-            "ladders": np.array([tc.betas for tc in self.temperature_controls], dtype=float),
             "ladder_clocks": np.array([tc.time for tc in self.temperature_controls]),
         }
         plan = self.snr_ladder_plan
@@ -2689,9 +2695,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         for name in self._CLOCKS:
             setattr(self, name, shared[name])
         plan = self.snr_ladder_plan
-        for leaf, tc in enumerate(self.temperature_controls):
-            if not np.array_equal(tc.betas, shared["ladders"][leaf]):
-                continue  # reset by a setting, or written by a tool: its adaptation begins anew
+        for leaf in np.flatnonzero(self.ladders_from_store):  # a ladder that was set anew adapts from its start
+            leaf, tc = int(leaf), self.temperature_controls[leaf]
             tc.time = int(shared["ladder_clocks"][leaf])
             if plan is not None and "ladder_snr" in shared:
                 plan["pending"].discard(leaf)

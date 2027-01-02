@@ -532,11 +532,7 @@ class MBHBatchedLikeMove(ResidualAddOneRemoveOneMove):
                 f"MBHBatchedLikeMove: leaf {leaf} fold-back reached before any "
                 "expose set its window (propose choreography violated)."
             )
-        geom = mbh_window_layers(
-            self._wdm, t_ref, self.window_before, self.window_after,
-            self.window_pad, self.window_margin, t0_abs=self._grid_t0_abs(),
-        )
-        geom["t_ref"] = t_ref
+        geom = self._window_at(t_ref)
         if win is not None:
             logger.info(
                 "[MBH_BATCH] leaf %d window rebuilt: median merger moved %.2f h "
@@ -545,6 +541,27 @@ class MBHBatchedLikeMove(ResidualAddOneRemoveOneMove):
             )
         self._leaf_windows[leaf] = geom
         return geom
+
+    def _window_at(self, t_ref):
+        """The :func:`mbh_window_layers` geometry around the time ``t_ref`` (s)."""
+        geom = mbh_window_layers(
+            self._wdm, t_ref, self.window_before, self.window_after,
+            self.window_pad, self.window_margin, t0_abs=self._grid_t0_abs(),
+        )
+        geom["t_ref"] = t_ref
+        return geom
+
+    def for_restart(self):
+        """Also the time of every window: it stays while the merger moves less than ``window_margin``."""
+        shared, own = super().for_restart()
+        return shared, {**own, "window_times": {
+            str(leaf): float(window["t_ref"]) for leaf, window in self._leaf_windows.items()}}
+
+    def after_restart(self, shared, own):
+        """See :meth:`for_restart`."""
+        super().after_restart(shared, own)
+        for leaf, t_ref in own.get("window_times", {}).items():
+            self._leaf_windows[int(leaf)] = self._window_at(t_ref)
 
     @staticmethod
     def _apply_window(adapter, geom):

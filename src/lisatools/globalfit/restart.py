@@ -5,9 +5,9 @@ step to the next: a table of step sizes that serves for ten steps, how far the a
 has come, when something that is done now and then is due. And the random numbers go on from where they are.
 
 An operator hands out what it remembers in
-:meth:`~lisatools.globalfit.moves.globalfitmove.GlobalFitMove.for_restart`, and gets it back in
-:meth:`~lisatools.globalfit.moves.globalfitmove.GlobalFitMove.after_restart`. Both return or take two dicts of
-numbers, short texts and arrays:
+:meth:`~lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.for_restart`, and gets it back in
+:meth:`~lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.after_restart`. Both return or take two dicts
+of numbers, short texts and arrays:
 
 * ``shared``: the same on every rank. The one of the head is kept, and every rank gets it back.
 * ``own``: what belongs to the walkers of a rank. Each rank gets back its own, if the walkers are divided as
@@ -54,36 +54,37 @@ class RestartValues:
         ranks = list(layout.compute_ranks)
         self.place = str(ranks.index(self.rank))
         self.walkers = " ".join("{}-{}".format(*layout.block_of(r)) for r in ranks)
-        self.failed = False
+        self.failed = set()
 
     def collect(self, fanout=None):
-        """On the head: everything, for the row that is about to be saved. ``None`` if it failed once.
+        """On the head: everything, for the row that is about to be saved.
 
         Args:
             fanout (WalkerFanout, optional): To reach the other ranks.
         """
-        if self.failed:
-            return None
-        try:
-            shared, own = self.collect_here()
-            if fanout is None or fanout.single:
-                own = {self.place: own}
-            else:
-                places = {r: str(i) for i, r in enumerate(fanout.layout.compute_ranks)}
-                own = fanout.run(RESTART_OP, per_rank_payload=lambda *_: None, local_body=lambda *_: own,
-                                 merge=lambda parts: {places[r]: part for r, part in parts.items()})
-            return {"walkers": self.walkers, "shared": shared, "ranks": own}
-        except Exception:  # noqa: BLE001 -- a row is saved in any case
-            self.failed = True
-            logger.warning("[RESTART] What the operators remember could not be collected. The store goes on without "
-                           "it: after a restart they begin anew.", exc_info=True)
-            return None
+        shared, own = self.collect_here()
+        if fanout is None or fanout.single:
+            own = {self.place: own}
+        else:
+            places = {r: str(i) for i, r in enumerate(fanout.layout.compute_ranks)}
+            own = fanout.run(RESTART_OP, per_rank_payload=lambda *_: None, local_body=lambda *_: own,
+                             merge=lambda parts: {places[r]: part for r, part in parts.items()})
+        return {"walkers": self.walkers, "shared": shared, "ranks": own}
 
     def collect_here(self):
         """``(shared, own)`` of this rank, each ``{operator: dict}``."""
         shared, own = {}, {"random numbers": _numbers_now(self.seed, self.random)}
         for name, operator in _operators(self.recipe).items():
-            for all_of_it, part in zip((shared, own), _ask(operator)):
+            if name in self.failed:
+                continue
+            try:
+                parts = _ask(operator)
+            except Exception:  # noqa: BLE001 -- a row is saved in any case
+                self.failed.add(name)
+                logger.warning("[RESTART] %s could not say what it remembers. The store goes on without it: after a "
+                               "restart this operator begins anew.", name, exc_info=True)
+                continue
+            for all_of_it, part in zip((shared, own), parts):
                 if part:
                     all_of_it[name] = part
         return shared, own
@@ -92,10 +93,7 @@ class RestartValues:
         """Give the operators of this rank back what :meth:`collect` has collected, just before the first step."""
         if not values:
             return
-        own = values["ranks"].get(self.place, {}) if values["walkers"] == self.walkers else {}
-        if not own:
-            logger.info("[RESTART] The walkers were divided differently before (%s): each rank begins its tables of "
-                        "step sizes anew.", values["walkers"])
+        own = values["ranks"][self.place] if values["walkers"] == self.walkers else {}
         for name, operator in _operators(self.recipe).items():
             parts = values["shared"].get(name, {}), own.get(name, {})
             if any(parts):
@@ -105,6 +103,19 @@ class RestartValues:
                     logger.warning("[RESTART] %s cannot use what the store has of it, and begins anew.", name,
                                    exc_info=True)
         _numbers_as_then(own.get("random numbers"), self.seed, self.random)
+
+    def describe(self, values):
+        """For the log of a run that goes on: what :meth:`hand_back` can do with ``values``."""
+        if not values:
+            return ("The store does not say what the operators remembered at the last row. They begin as in a new "
+                    "run: tables of step sizes, clocks of the temperatures, random numbers.")
+        if values["walkers"] != self.walkers:
+            return (f"The walkers were divided over the ranks in another way ({values['walkers']}; now {self.walkers}). "
+                    "The clocks of the temperatures go on, and the tables of step sizes and the random numbers begin "
+                    "as in a new run.")
+        binaries = any(getattr(operator, "branch_name", None) == "gb" for operator in _operators(self.recipe).values())
+        return ("The operators and the random numbers go on from where they were at the last row."
+                + (" Only the operators of the galactic binaries begin as in a new run." if binaries else ""))
 
 
 def _operators(recipe):
@@ -144,8 +155,10 @@ def _operators(recipe):
 def _numbers_now(seed, random):
     """Where the random numbers of this process are: those of NumPy, and ``random``."""
     def now(generator):
-        _, key, *rest = generator.get_state()
-        return {"key": np.array(key), "place": np.array(rest, dtype=float)}
+        state = generator.get_state()
+        if not isinstance(state, tuple):  # somebody has given NumPy another kind of generator
+            return None
+        return {"key": np.array(state[1]), "place": np.array(state[2:], dtype=float)}
 
     return {"seed": None if seed is None else int(seed), "numpy": now(np.random),
             "operators": None if random is None else now(random)}
@@ -198,7 +211,7 @@ def _vgb_for_restart(move):
               "last swaps of the branch": move._branch_last_temper.get("vgb")}
     own = {"accepted": np.asarray(asnumpy(move.accepted), dtype=float)}
     kept, swaps = getattr(move, "_kept", None), getattr(move, "_temper_rng", None)
-    if kept is not None:
+    if kept is not None and kept["chol"] is not None:
         own["matrices"] = {"stage": kept["stage"], "steps": _vgb_steps(move),
                            "scales": asnumpy(move._proposal_param_scales),
                            **{f"kept {k}": None if kept[k] is None else asnumpy(kept[k]) for k in _KEPT}}

@@ -130,7 +130,7 @@ class HotStepsStayInsideThePriorTest(unittest.TestCase):
 
         class Move:
             NOISE_BRANCHES = ("galfor",)
-            _fixed_noise_coords = {}
+            _fixed_noise_coords, _eigen_tables = {}, {}
             eigen_eps_rel = 1e-3
             priors = {"galfor": ProbDistContainer(
                 {0: UniformDistribution(0.0, 4.0), 1: UniformDistribution(0.0, 2.0)})}

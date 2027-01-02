@@ -22,7 +22,8 @@ checked is on the [TODO page](todos.md) instead.
   stopped. Their operators draw random numbers that the store does not have, and some of their counters start
   again. The same holds on a GPU, where some random numbers come from CuPy. Both chains sample the same
   posterior, but they cannot be compared number by number. Without galactic binaries and on a CPU they are the
-  same up to rounding: the residuals are made again after a restart, and their last digits differ.
+  same, up to what comes from making the residuals again: the last digits, and a few millionths with black holes,
+  whose templates are made in a faster way during the run.
 - **Only the estimation stages give samples of the posterior.** The search stages climb, and some of
   their operators do not keep detailed balance. Do not use their rows for results.
 - **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU

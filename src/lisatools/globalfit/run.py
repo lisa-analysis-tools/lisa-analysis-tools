@@ -2975,11 +2975,7 @@ class GlobalFit:
             pin_main_device(xp, general.gpus)
             remembered.hand_back(values)
         if getattr(self, "_resume_store_iteration", 0):  # the head of a run that was stopped
-            self.logger.info("[RESTART] %s", (
-                "The operators and the random numbers go on from where they were at the last row."
-                if values is not None else
-                "The store does not say what the operators remembered at the last row. They begin as in a new run: "
-                "tables of step sizes, clocks of the temperatures, random numbers."))
+            logger.info("[RESTART] %s", remembered.describe(values))
         return remembered
 
     def _open_run_backend(self, state, priors):

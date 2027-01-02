@@ -1532,13 +1532,14 @@ class PosteriorTest(unittest.TestCase):
 
 
 #: Last coordinates and log-likelihoods of test_the_default_move_gives_the_numbers_of_before,
-#: computed on 1 January 2027 with the code as it was before functions were handed their own sources.
-SLICE_BEFORE = np.array([[-21.494113068684392 ,   3.000763877172024 ],
-                         [-21.4979121608613   ,   3.000156384883478 ],
-                         [-21.501213634745714 ,   3.0001811404108487],
-                         [-21.48736285440354  ,   2.9994841775845678]])
-SLICE_LOG_LIKE_BEFORE = np.array([-2.288751644124318  , -0.13086575191977978, -0.1189663188024892 ,
-                                  -2.809292211431604  ])
+#: computed on 1 January 2027 with the code as it was before functions were handed their own sources. In it
+#: SliceMove measured the width of the prior with the same draws every time, as it does now.
+SLICE_BEFORE = np.array([[-21.486462321999724 ,   3.000307391857766 ],
+                         [-21.506173183548807 ,   2.9992912212124803],
+                         [-21.502876392519646 ,   3.0000986846901956],
+                         [-21.50774195041017  ,   3.0005108700176772]])
+SLICE_LOG_LIKE_BEFORE = np.array([-2.6013318858219066 , -2.0164917857086664 , -0.12812145139698305,
+                                  -1.494327106330239  ])
 
 
 class DefaultMoveTest(unittest.TestCase):

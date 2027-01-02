@@ -10,6 +10,9 @@ test_plugin_contract_own_moves.py. What is kept, and when it may not be used, is
 
 import logging
 import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -50,15 +53,22 @@ class LineBackend(PerLeafLadderHDFBackend):
 class Source(Operator):
     """The operator behind massive black holes, EMRIs and stellar-mass binaries, with our sine wave."""
 
-    def __init__(self, inner, every=1, **settings):
-        super().__init__("source", every=every)
-        self.inner, self.settings = inner, settings
+    def __init__(self, inner, name="source", every=1, reset=False, table=None, **settings):
+        super().__init__(name, every=every)
+        self.inner, self.reset, self.table, self.settings = inner, reset, table, settings
 
     def setup(self, ctx):
+        ctx.curr.source_info["line"].ladder_reset_on_resume = self.reset
         builder = SingleSourcePEBuilder(
             branch_name="line", wave_gen=line_template, waveform_gen_kwargs={}, num_repeats=2, inner_moves=self.inner(),
-            move_name=self.name, permute_every=3, move_kwargs=self.settings)
-        return builder.build(None, ctx.curr, ctx.acs, ctx.priors, ctx.state)[1][0]
+            move_name=self.name, permute_every=3, **self.settings)
+        runtime = builder.build(None, ctx.curr, ctx.acs, ctx.priors, ctx.state)[1][0]
+        runtime.eigen_table_builder = self.table
+        return runtime
+
+
+def stretch():
+    return [(StretchMove(live_dangerously=True), 1.0)]
 
 
 def eigen():
@@ -71,9 +81,14 @@ def mixture():
     return [(axes, 0.8), (WalkerDifferenceJumpMove(fallback=axes), 0.2)]
 
 
+def small_table(move, leaf, widths):
+    """Steps of a tenth of the width of the posterior, so that there is something to adapt."""
+    return np.eye(2), np.array([6e-4, 4e-5])
+
+
 #: All that adapts, in few steps.
-ADAPT = dict(eigen_refresh_every=4, eigen_axis_adapt=True, eigen_adapt_min_visits=3, eigen_axis_acc_tune=True,
-             eigen_temper_sigmas=True, eigen_adapt_pool=True)
+ADAPT = dict(table=small_table, eigen_refresh_every=4, eigen_axis_adapt=True, eigen_adapt_min_visits=3,
+             eigen_axis_acc_tune=True, eigen_temper_sigmas=True, eigen_adapt_pool=True)
 
 
 def line_fit(operators):
@@ -150,7 +165,8 @@ class TheSameChainTest(Runs):
     def check(self, make, before, after):
         whole = numbers(steps(make, self.path("whole"), before + after, seed=1)[2])
         first = numbers(steps(make, self.path("parts"), before, seed=1)[2])
-        last = numbers(steps(make, self.path("parts"), after, seed=77)[2])
+        self.fit, _, state = steps(make, self.path("parts"), after, seed=77)
+        last = numbers(state)
         self.assertTrue(any(not np.array_equal(first[name], whole[name]) for name in whole))
         self.assertSame(whole, last)
 
@@ -158,16 +174,21 @@ class TheSameChainTest(Runs):
         self.check(line_fit(lambda: [SliceMove("line")]), 3, 6)
 
     def test_the_operator_of_single_sources(self):
-        # the tables are made every fourth time, and the swaps between walkers come every third time
-        for name, entry in (("stretch", lambda: [Source(lambda: [(StretchMove(live_dangerously=True), 1.0)])]),
+        # the tables are made every fourth time, the swaps between walkers come every third time, and the two
+        # halves of the walkers take turns in the jumps: seven steps are in the middle of all of these
+        for name, entry in (("stretch", lambda: [Source(stretch)]),
                             ("tables", lambda: [Source(eigen, eigen_refresh_every=4)]),
+                            ("tuned", lambda: [Source(eigen, table=small_table, eigen_refresh_every=4,
+                                                      eigen_axis_acc_tune=True)]),
                             ("adapted", lambda: [Source(mixture, **ADAPT)])):
             with self.subTest(name):
                 self.folder = os.path.join(self.folder, name)
-                self.check(line_fit(entry), 6, 9)
+                self.check(line_fit(entry), 7, 8)
+        source = operator(self.fit, "source")
+        self.assertGreater((source._eigen_tables[0][1] / source._eigen_fisher_sigmas[0]).max(), 2.0)  # it has adapted
 
     def test_an_operator_that_does_not_run_every_time(self):
-        self.check(line_fit(lambda: [SliceMove("line"), Source(eigen, every=3, eigen_refresh_every=2)]), 4, 6)
+        self.check(line_fit(lambda: [Source(stretch), Source(eigen, "rare", every=3, eigen_refresh_every=2)]), 4, 6)
 
     def test_the_noise_and_the_foreground(self):
         self.check(noise_fit, 6, 6)  # the tables are made every tenth time
@@ -218,17 +239,17 @@ class WhatIsKeptTest(Runs):
         """A run goes on in any case."""
         def damage(group):
             values = group[f"{RESTART}/values/shared/source"]
-            del values["ladders"]
+            del values["ladder_clocks"]
 
         source, log = self.continued(damage)
         self.assertEqual([tc.time for tc in source.temperature_controls], [0])
         self.assertIn("source cannot use what the store has of it", log[0])
 
-    def test_ladders_that_were_changed_begin_anew(self):
-        def change(group):
-            group["sub_backend/line/betas_all"][-1] = [[1.0, 0.5, 0.1]]
-
-        source, _ = self.continued(change)
+    def test_ladders_that_are_set_anew(self):
+        steps(line_fit(lambda: [Source(eigen)]), self.path("run"), 3, 1)
+        fit = line_fit(lambda: [Source(eigen, reset=True)])(self.path("run"))
+        begin(fit).prepare()
+        source = operator(fit, "source")
         self.assertEqual([tc.time for tc in source.temperature_controls], [0])
         self.assertEqual(source._fancy_swap_clock, 3)
 
@@ -255,7 +276,7 @@ class WhatIsKeptTest(Runs):
         self.assertGreater(operator(fit, "galfor_pe").temperature_control.time, 0)
 
     def test_a_failure_does_not_stop_a_row(self):
-        fit = line_fit(lambda: [Source(eigen)])(self.path("run"))
+        fit = line_fit(lambda: [Source(eigen), Source(stretch, "other")])(self.path("run"))
         run = begin(fit).prepare()
         operator(fit, "source").for_restart = lambda: 1 / 0
         with self.assertLogs("lisatools", "WARNING") as logs:
@@ -263,7 +284,7 @@ class WhatIsKeptTest(Runs):
                 pass
         self.assertEqual(len([line for line in logs.output if "[RESTART]" in line]), 1)
         self.assertEqual(run.run_backend.iteration, 2)
-        self.assertIsNone(run.run_backend.read_restart())
+        self.assertEqual(set(run.run_backend.read_restart()["shared"]), {"other"})
 
 
 class RecordTest(Runs):
@@ -284,17 +305,21 @@ class RecordTest(Runs):
                         np.testing.assert_array_equal(one[name], array)
                         self.assertEqual(one[name].dtype, array.dtype)
             # the same names with other kinds of values, and some names less
-            write_restart(file, 2, {"number": np.ones(2), "array": 4, "deeper": None, "text": {"a": 1}})
+            write_restart(file, 2, {"number": np.ones(2), "array": 4, "deeper": None, "text": {"a": 1}, "yes": 1,
+                                    "nothing": 2.5, "share": 0.25})
             back = read_restart(file, 2)
-            self.assertEqual(set(back), {"number", "array", "deeper", "text"})
-            self.assertEqual((back["array"], back["deeper"], back["text"]), (4, None, {"a": 1}))
+            np.testing.assert_array_equal(back.pop("number"), [1, 1])
+            self.assertEqual(back, {"array": 4, "deeper": None, "text": {"a": 1}, "yes": 1, "nothing": 2.5,
+                                    "share": 0.25})
+            self.assertIs(type(back["yes"]), int)
 
     def test_the_file_does_not_grow(self):
         """Each row replaces what was there. HDF5 does not give back the space of what is made anew."""
         sizes = []
         for row in range(1, 200):
             with h5py.File(self.path("a.h5"), "a") as file:
-                write_restart(file, row, {"table": np.full((50, 50), row), "count": row, "kind": "axis"})
+                write_restart(file, row, {"table": np.full((50, 50), row), "count": row, "share": row / 7,
+                                          "kind": "axis", "nothing": None, "deeper": {"odd": row % 2 == 1}})
             sizes.append(os.path.getsize(self.path("a.h5")))
         self.assertEqual(sizes[1], sizes[-1])
 
@@ -316,13 +341,14 @@ class RecordTest(Runs):
 class VerificationBinariesTest(unittest.TestCase):
     """What is kept of their operator. test_plugin_contract_binaries.py runs it in a fit."""
 
-    def move(self):
-        move = VGBSpecialStretchMove.__new__(VGBSpecialStretchMove)
-        move.time, move.num_proposals, move.accepted, move.xp = 0, 0, np.zeros((2, 3)), np
-        return move
+    class Binaries(VGBSpecialStretchMove):
+        xp = np
+
+        def __init__(self):
+            self.time, self.num_proposals, self.accepted = 0, 0, np.zeros((2, 3))
 
     def test_there_and_back(self):
-        one, other = self.move(), self.move()
+        one, other = self.Binaries(), self.Binaries()
         counts = dict(VGBSpecialStretchMove._branch_propose_counts)
         self.addCleanup(VGBSpecialStretchMove._branch_propose_counts.update, {"vgb": counts.get("vgb", 0)})
         one.time, one.num_proposals, one.accepted[:] = 7, 8, 2.0
@@ -407,11 +433,57 @@ class RanksTest(Runs):
         """One process goes on with the store of two ranks: the ladders and clocks are there, the tables not."""
         self.run_ranks(noise_fit, 3)
         fit = noise_fit(self.path("run"))
-        begin(fit).prepare()
+        with self.assertLogs("lisatools", "INFO") as logs:
+            begin(fit).prepare()
+        self.assertIn("divided over the ranks in another way (0-2 2-4; now 0-4)", "".join(logs.output))
         galfor = operator(fit, "galfor_pe")
         self.assertEqual((galfor._eigen_visits, galfor._eigen_tables), (0, {}))
         self.assertEqual(galfor.temperature_control.time, 3)
 
 
+@unittest.skipUnless(RUN_GF_SMOKE and shutil.which("mpiexec"), "RUN_GF_SMOKE=1 runs it, with mpiexec")
+class RealRanksTest(Runs):
+    """The same chain with two computation ranks and a rank that saves, each a process with its own numbers."""
+
+    def test_the_same_chain(self):
+        for name in RANK_FITS:
+            with self.subTest(name):
+                last = []
+                for folder, parts in (("whole", ((12, 1),)), ("parts", ((6, 1), (6, 77)))):
+                    folder = self.path(f"{name}_{folder}")
+                    for iterations, seed in parts:
+                        command = ["mpiexec", "--oversubscribe", "-n", "3", sys.executable, "-W", "ignore",
+                                   os.path.abspath(__file__), "rank", name, folder, str(iterations), str(seed)]
+                        done = subprocess.run(command, capture_output=True, text=True, timeout=600,
+                                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                        self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
+                    fit = RANK_FITS[name](folder)
+                    fit.build()
+                    info = fit.engine_info
+                    last.append(numbers(GFHDFBackend(
+                        self.store(fit), sub_backend=info.branch_backends,
+                        sub_state_bases=info.branch_states).get_last_sample()))
+                self.assertSame(*last)
+
+
+RANK_FITS = {"noise": noise_fit, "source": line_fit(lambda: [Source(mixture, **ADAPT)])}
+
+
+def one_rank(name, folder, iterations, seed):
+    """One process of a run with several ranks."""
+    from mpi4py import MPI
+
+    from lisatools.globalfit.communication.ranks import install_mpi_abort_on_error
+
+    install_mpi_abort_on_error(MPI.COMM_WORLD)
+    np.random.seed(int(seed) + MPI.COMM_WORLD.Get_rank())
+    fit = RANK_FITS[name](folder)
+    fit.general.num_iterations, fit.general.random_seed = int(iterations), 5
+    begin(fit, MPI.COMM_WORLD).run_global_fit()
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["rank"]:
+        one_rank(*sys.argv[2:])
+    else:
+        unittest.main()

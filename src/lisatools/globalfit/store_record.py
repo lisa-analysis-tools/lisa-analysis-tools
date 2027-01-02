@@ -277,8 +277,8 @@ RESTART = f"{RECORD}/restart"
 def write_restart(group, rows, values):
     """Keep what the operators remember after the last row, in place of what was there.
 
-    An array is written where the one before is, as long as its shape is the same: the space of an
-    object that is made anew for every row would be lost.
+    What has the same name, shape and type is written where the one before is: the space of an object that
+    is made anew for every row would be lost.
 
     Args:
         group (h5py.Group): The group of the run.
@@ -286,11 +286,14 @@ def write_restart(group, rows, values):
         values (dict): Names (without ``/``) and, for each, a number, a short text, ``None``, an
             array or a dict of these.
     """
-    part = group.require_group(RESTART)
-    part.attrs.update(description="What the operators remember after the last row, for a restart",
-                      use=INFORMATION, format=FORMAT, rows=-1)  # a crash in the next lines leaves -1
+    part = group.get(RESTART)
+    if part is None:
+        part = group.create_group(RESTART)
+        part.attrs.update(description="What the operators remember after the last row, for a restart",
+                          use=INFORMATION, format=FORMAT)
+    part.attrs.modify("rows", -1)  # a crash in the next line leaves this
     _replace(part.require_group("values"), values)
-    part.attrs["rows"] = rows
+    part.attrs.modify("rows", int(rows))
 
 
 def read_restart(group, rows):
@@ -319,7 +322,10 @@ def _replace(node, content):
                 del node[key]
             _replace(node.require_group(key), value)
         elif not isinstance(value, np.ndarray):
-            if key not in node.attrs or _scalar(node.attrs[key]) != value:
+            before, value = _scalar(node.attrs[key]) if key in node.attrs else NotImplemented, _scalar(value)
+            if type(before) is type(value) in (bool, int, float):
+                node.attrs.modify(key, value)
+            elif type(before) is not type(value) or before != value:
                 node.attrs[key] = h5py.Empty("f") if value is None else value
         elif isinstance(old, h5py.Dataset) and (old.shape, old.dtype) == (value.shape, value.dtype):
             old[...] = value
