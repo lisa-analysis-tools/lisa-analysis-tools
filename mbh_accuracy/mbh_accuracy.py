@@ -387,19 +387,102 @@ def where(grid, h, ref, t_merge):
                      for a, b in zip(bands[:-1], bands[1:])})
 
 
-def aliasing(grid, ref_gen, row):
-    """Samples of a signal without a low-pass filter, minus a filtered signal: three hours around the merger."""
-    n, fine = int(round(4 * 3600 / grid.dt)), 16
-    i0 = int(round(row[10] / grid.dt)) - 3 * n // 4
-    t = i0 * grid.dt + np.arange(n * fine) * grid.dt / fine
-    h = ref_gen(t)
-    x = np.arange(n * fine) / (n * fine)
+def filtered_minus_sampled(h, fine):
+    """What a low-pass filter at half the sampling frequency changes.
+
+    ``h``: samples that are ``fine`` times as dense. Result: at every ``fine``-th of them.
+    """
+    n = h.shape[-1] // fine
+    x = np.arange(h.shape[-1]) / h.shape[-1]
     h = h * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)
-    F = np.fft.rfft(h, axis=-1)
-    low = np.fft.irfft(F[:, :n // 2 + 1], n=n, axis=-1) / fine
+    low = np.fft.irfft(np.fft.rfft(h, axis=-1)[..., :n // 2 + 1], n=n, axis=-1) / fine
+    return low - h[..., ::fine]
+
+
+def aliasing(grid, ref_gen, row, fine=16, hours=4):
+    """Samples of the exact signal, minus samples of the exact signal after a low-pass filter.
+
+    What the signal has above half the sampling frequency falls into the band of the analysis when
+    it is only sampled. The data of an instrument go through a low-pass filter first. The
+    difference is made in the hours around the merger, from samples ``fine`` times as dense.
+    """
+    n = int(round(hours * 3600 / grid.dt))
+    i0 = min(int(round(row[10] / grid.dt)) - 3 * n // 4, grid.N - n)
+    t = i0 * grid.dt + np.arange(n * fine) * grid.dt / fine
     out = np.zeros((3, grid.N))
-    out[:, i0:i0 + n] = h[:, ::fine] - low
+    out[:, i0:i0 + n] = -filtered_minus_sampled(ref_gen(t), fine)
     return grid.white(grid.pixels(out))
+
+
+def a_filtered(grid, row, order=8, fine=16, hours=2):
+    """A with a low-pass filter for h+ and hx: dense samples only in the last two hours."""
+    from lisatools.domains import place_td_signal_on_grid
+    from lisatools.globalfit.stock.erebor import wrappers
+
+    gen = wrappers.get_mbh_phenom_wave_gen(
+        data_td_settings=grid.td, waveform_t0=T0, dt=grid.dt, orbits=grid.orbits,
+        waveform_duration=90 * DAY, response_order=order)
+    wrappers._MBH_PHENOM_GEN_CACHE.clear()
+    exact, plain, dt = Reference(row, None, 90 * DAY), gen.wave_gen, grid.dt
+
+    def wave_gen(*args, **kwargs):
+        t, plus, cross = plain(*args, **kwargs)
+        n = int(hours * 3600 / dt)
+        t = np.concatenate([t, t[-1] + dt * np.arange(1, n // 4 + 1)])
+        h = np.zeros((2, t.size))
+        h[0, :plus.size], h[1, :cross.size] = plus, cross
+        dense = np.array(exact.strain(t[-n] + np.arange(n * fine) * dt / fine))
+        h[:, -n:] += filtered_minus_sampled(dense, fine)
+        return t, h[0], h[1]
+
+    gen.wave_gen = wave_gen
+    times, channels = gen.compute_tdi_channels(*[float(v) for v in row])
+    return np.asarray(place_td_signal_on_grid(np.asarray(channels), grid.td, times=np.asarray(times)).arr)
+
+
+def b_shifted(grid, row, arrival, scale=48.0, fine=0, hours=4):
+    """B with its points in time moved to where the merger arrives at LISA, and cut by seconds.
+
+    ``fine``: and with a low-pass filter around the merger, from samples ``fine`` times as dense.
+
+    The same steps as ``bbhx.mbhtdionfly.MBHTDIonFly.__call__``, except for ``t_eval``.
+    """
+    from lisatools.globalfit.stock.erebor import wrappers
+    from lisatools.response.tdiconfig import TDIConfig
+    from lisatools.response.tdionfly import TDTDIonTheFly
+
+    span = grid.Tobs + MARGIN
+    gen = wrappers.get_mbh_tdionfly_gen(
+        dt=grid.dt, t_start=T0, dur_s=span, tdi_config=TDIConfig("2nd generation", force_backend="cpu"),
+        orbits=grid.orbits, waveform_duration=span, force_backend="cpu", coarse_scale=scale)
+    wrappers._MBH_TDIONFLY_GEN_CACHE.clear()
+    m1, m2, s1, s2, dist, phi, inc, psi, lon, lat, tm = [float(v) for v in row]
+    times, mask, amp, phase = gen.wave_gen.compute_strain_components_amp_phase(
+        m1, m2, s1, s2, dist, phi, inc, psi, delta_t=gen.dt_min, t_min=-span, t_ref=-tm)
+    ok = np.asarray(mask)[0]
+    t = np.asarray(times)[0][ok] + tm + T0
+    amp, phase = np.asarray(amp)[0][:, ok] / 2, np.pi - np.asarray(phase)[0][:, ok]
+    n, tail = len(amp), 10.0 * np.arange(1, 121)
+    t_in = np.tile(np.concatenate([t, t[-1] + tail]), (n, 1))
+    amp = np.concatenate([amp, np.zeros((n, tail.size))], axis=1)
+    phase = np.concatenate([phase, np.repeat(phase[:, -1:], tail.size, axis=1)], axis=1)
+    t_eval = t[t > t[0] + 1200.0] + arrival
+    out = TDTDIonTheFly(np.tile(t_eval, (n, 1)), amp, phase, sampling_frequency=1 / grid.dt, num_sub=n,
+                        t_input=t_in, tdi_config=gen.tdi_config, orbits=gen.orbits, force_backend="cpu")(
+        np.zeros(n), np.full(n, psi), np.full(n, lon), np.full(n, lat), return_spline=True)
+    now = T0 + grid.t
+    keep = (now >= t_eval[0]) & (now <= t_eval[-1])
+    h = np.zeros((3, grid.N))
+    h[:, keep] = np.asarray(out.eval_tdi(now[keep])).sum(axis=0)
+    if fine:
+        size = int(hours * 3600 / grid.dt)
+        i0 = min(int((tm + arrival) / grid.dt) - 3 * size // 4, grid.N - size)
+        dense = now[i0] + np.arange(size * fine) * grid.dt / fine
+        keep = dense <= t_eval[-1]
+        x = np.zeros((3, dense.size))
+        x[:, keep] = np.asarray(out.eval_tdi(dense[keep])).sum(axis=0)
+        h[:, i0:i0 + size] += filtered_minus_sampled(x, fine)
+    return h
 
 
 def run(args):
@@ -408,6 +491,8 @@ def run(args):
     M, q, s1, s2, dist, phi, inc, psi, dlon, lat, day = SOURCES[args.source]
     if args.merger is not None:
         day = args.merger
+    if args.mass is not None:
+        M = args.mass
     orbits = {"esa": ESAOrbits, "equal": EqualArmlengthOrbits}[args.orbits](force_backend="cpu")
     tm = day * DAY + 1234.567
     tables = Tables(orbits, T0 + tm)
@@ -416,7 +501,7 @@ def run(args):
     row = to_row(x0)
     k = -np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     centre = np.mean([tables.pos(sc, 0.0) for sc in (1, 2, 3)], axis=0)
-    res = dict(source=args.source, orbits=args.orbits, days=args.days, row=[float(v) for v in row],
+    res = dict(source=args.source, total_mass=M, orbits=args.orbits, days=args.days, row=[float(v) for v in row],
                arrival=float(centre @ k / C_SI), commits=args.note, steps={})
     log(args.source, args.orbits, "row", row, "arrives at LISA", round(res["arrival"], 1), "s after the merger time")
 
@@ -428,7 +513,9 @@ def run(args):
         gen = Reference(row, tables, grid.Tobs + MARGIN)
         t1 = time.time()
         ref_td = gen(grid.t)
-        ref = grid.white(grid.pixels(ref_td))
+        sampled = grid.white(grid.pixels(ref_td))
+        alias = aliasing(grid, gen, row)
+        ref = sampled - alias                    # the exact signal after a low-pass filter
         log(f"reference: {time.time() - t1:.0f} s, SNR {np.linalg.norm(ref):.2f}")
 
         if D5 is None and not args.no_shift:
@@ -439,7 +526,7 @@ def run(args):
             res["information"] = dict(condition=score.condition, width={
                 n: float(w) for n, w in zip(NAMES, score.width)})
             log("widths at this SNR", res["information"])
-        score = Scorer(ref, D5)
+        score, score_sampled = Scorer(ref, D5), Scorer(sampled, D5)
         out["snr"] = score.snr
 
         from lisatools.diagnostic import inner_product
@@ -448,14 +535,17 @@ def run(args):
         out["snr_lisatools"] = float(np.sqrt(inner_product(pix, pix, psd=grid.noise)))
 
         def add(name, h, place=True):
-            s = score(h)
+            """Compare with the filtered signal ("F") and with the samples of the unfiltered one ("S")."""
+            f, u = score(h), score_sampled(h)
+            f["against_samples"] = u
             if place:
-                s["where"] = where(grid, h, ref, tm)
-            out[name] = s
-            log(f"{name:22s} mismatch {s['mismatch']:.2e} error {s['error_in_power']:.2e} "
-                f"lnL loss {s['loss']:.2e} (SNR 1000: {s['loss_snr1000']:.2e}) "
-                f"shift at SNR 1000 {s.get('shift_snr1000', np.nan):+.2e} {s.get('which', '')} "
-                f"{json.dumps(s.get('where', {}))}")
+                f["where"], u["where"] = where(grid, h, ref, tm), where(grid, h, sampled, tm)
+            out[name] = f
+            for tag, v in (("F", f), ("S", u)):
+                w = v.get("where", {})
+                log(f"{name:22s} {tag} mismatch {v['mismatch']:.2e} lnL loss {v['loss']:.2e} "
+                    f"(SNR 1000: {v['loss_snr1000']:.2e}) shift at SNR 1000 {v.get('shift_snr1000', np.nan):+.2e} "
+                    f"{v.get('which', '')} | " + " ".join(f"{k}:{x:.1e}" for g in w.values() for k, x in g.items()))
 
         path = Path(grid)
         out["settings"] = json.loads(json.dumps(path.settings(), default=str))
@@ -465,24 +555,88 @@ def run(args):
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")
         add("B", grid.white(grid.pixels(h)))
+        add("B shifted", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"]))))
+        add("A filtered", grid.white(grid.pixels(a_filtered(grid, row))))
+        add("B shifted, filtered", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"], fine=16))))
 
-        # the reference itself
-        nested = Reference(row, tables, grid.Tobs + MARGIN, nested=True)
-        add("ref nested delays", grid.white(grid.pixels(nested(grid.t))))
-        linear = Reference(row, Tables(orbits, T0 + tm, step=50.0), grid.Tobs + MARGIN)
-        add("ref orbits as library", grid.white(grid.pixels(linear(grid.t))))
+        # the references themselves
+        add("unfiltered samples", sampled)
+        add("filter, other numbers", sampled - aliasing(grid, gen, row, fine=32, hours=6), place=False)
+        if args.conventions:
+            nested = Reference(row, tables, grid.Tobs + MARGIN, nested=True)
+            add("ref nested delays", grid.white(grid.pixels(nested(grid.t))))
+            linear = Reference(row, Tables(orbits, T0 + tm, step=50.0), grid.Tobs + MARGIN)
+            add("ref orbits as library", grid.white(grid.pixels(linear(grid.t))))
         for finer, order in args.check:
             add(f"A dt/{finer}, order {order}", grid.white(grid.pixels(
                 a_time(grid, row, order=order, finer=finer, duration=max(90 * DAY, grid.Tobs + MARGIN)))))
-        add("samples not filtered", ref + aliasing(grid, gen, row), place=False)
-
         for order in args.orders:
             add(f"A order {order}", grid.white(grid.pixels(a_time(grid, row, order=order))), place=False)
         for scale in args.scales:
             add(f"B scale {scale:g}", grid.white(grid.pixels(b_variant(grid, row, coarse_scale=scale))), place=False)
+        for scale in args.shifted:
+            add(f"B shifted, scale {scale:g}", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"], scale))), place=False)
         with open(args.out, "w") as f:
             json.dump(res, f, indent=1)
     log("done")
+
+
+def same_sign(args):
+    """The comparison of issue 77: two fits, one with each path, whose data path A had made.
+
+    Month of data, the stock source, starting points far from the truth. The log-likelihood of both
+    paths, for data from path A and for data from the reference.
+    """
+    from lisatools.detector import EqualArmlengthOrbits
+    from lisatools.globalfit.stock.erebor.injections import mbh_phentax_injection_full_basis
+
+    orbits = EqualArmlengthOrbits(force_backend="cpu")
+    tm = 0.5 * args.days * DAY + 1234.567
+    row = mbh_phentax_injection_full_basis(tm)
+    row[4] *= 1e3
+    tables = Tables(orbits, T0 + tm)
+    grid = Grid(args.dt[0], args.days, orbits, tables, tm, "equal")
+    path = Path(grid, likelihood="full")
+    log("settings", path.settings())
+    M = row[0] + row[1]
+    x0 = np.array([np.log(M), row[0] / row[1], row[2], row[3], np.log(row[4]), row[5], np.cos(row[6]),
+                   row[7], row[8], np.sin(row[9]), tm])
+
+    def a(x):
+        return grid.white(path.a_full(to_row(x)))
+
+    def b(x):
+        return grid.white(grid.pixels(path.b_time(to_row(x))))
+
+    def exact(x):
+        return grid.white(grid.pixels(Reference(to_row(x), tables_for(x), grid.Tobs + MARGIN)(grid.t)))
+
+    def tables_for(x):
+        return Tables(orbits, T0 + x[10])
+
+    data = {"A": a(x0), "reference": exact(x0)}
+    ref = data["reference"]
+    score = Scorer(ref, derivatives(x0, a, ref))
+    log("SNR", score.snr, "at the truth: A", score(data["A"]), "B", score(b(x0)))
+    w, V = np.linalg.eigh(score.cov)
+    rng = np.random.default_rng(77)
+    rows = []
+    log("ln L(A), ln L(B) and their difference, for data made by A; the same for data of the reference")
+    for i in range(args.points):
+        size = 10 ** rng.uniform(0.0, 2.8)
+        x = x0 + size * (V @ (np.sqrt(w) * rng.standard_normal(11))) / score.length
+        x[6], x[9] = np.clip(x[6], -0.999, 0.999), np.clip(x[9], -0.999, 0.999)
+        x[1] = max(x[1], 1.0001)
+        ha, hb, he = a(x), b(x), exact(x)
+        L = {d: {n: -0.5 * float(np.sum((data[d] - h) ** 2)) for n, h in (("A", ha), ("B", hb), ("reference", he))}
+             for d in data}
+        rows.append(dict(size=size, lnL=L))
+        log(f"{size:7.1f} sigma | data A: {L['A']['A']:14.2f} {L['A']['B']:14.2f} {L['A']['A'] - L['A']['B']:+9.3f}"
+            f" | data reference: {L['reference']['A']:14.2f} {L['reference']['B']:14.2f} "
+            f"{L['reference']['A'] - L['reference']['B']:+9.3f} | error of A {L['reference']['A'] - L['reference']['reference']:+9.3f}"
+            f" of B {L['reference']['B'] - L['reference']['reference']:+9.3f}")
+    with open(args.out, "w") as f:
+        json.dump(rows, f, indent=1)
 
 
 if __name__ == "__main__":
@@ -491,12 +645,18 @@ if __name__ == "__main__":
     p.add_argument("--orbits", choices=["esa", "equal"], default="esa")
     p.add_argument("--days", type=float, default=90)
     p.add_argument("--merger", type=float, default=None, help="day of the merger")
+    p.add_argument("--mass", type=float, default=None, help="another total mass")
     p.add_argument("--dt", type=float, nargs="*", default=[5.0, 2.5])
     p.add_argument("--orders", type=int, nargs="*", default=[])
     p.add_argument("--scales", type=float, nargs="*", default=[])
     p.add_argument("--check", type=lambda s: tuple(int(v) for v in s.split(":")), nargs="*", default=[],
                    help="finer:order, such as 4:20")
+    p.add_argument("--shifted", type=float, nargs="*", default=[], help="B shifted, with these scales")
+    p.add_argument("--conventions", action="store_true", help="nested delays, orbits interpolated as in the library")
     p.add_argument("--no-shift", action="store_true")
+    p.add_argument("--issue", action="store_true", help="the comparison of issue 77 instead")
+    p.add_argument("--points", type=int, default=12)
     p.add_argument("--note", default="")
     p.add_argument("--out", default="result.json")
-    run(p.parse_args())
+    args = p.parse_args()
+    (same_sign if args.issue else run)(args)
