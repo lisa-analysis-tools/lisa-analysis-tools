@@ -1,6 +1,6 @@
 [
  {
-  "name": "diag",
-  "run": "python $CODE/diag.py"
+  "name": "test",
+  "run": "T=../LISAanalysistools/tests/test_mbh_paths_accuracy.py; python -m pytest -s -q --durations=6 -p no:cacheprovider $T; cp $CODE/waveformbase_repaired.txt $(python -c 'import lisatools.sources.waveformbase as w; print(w.__file__)'); echo REPAIRED; python -m pytest -s -q --durations=6 -p no:cacheprovider $T"
  }
 ]

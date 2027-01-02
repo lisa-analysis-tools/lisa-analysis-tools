@@ -4,16 +4,16 @@ A, the default: h+ and hx on a grid in time, then the response in the time domai
 B, ``USE_TDIONFLY=1``: amplitude and phase of each mode at few points, then the response.
 
 The exact signal has no grid: phentax gives h+ and hx at each of the delayed times that X, Y, Z of
-second generation need, and the orbits are splines through the file. It is compared in two ways.
-*Sampled*: its values at the times of the data. *Filtered*: the same after a low-pass filter, as the
-data of an instrument are. The difference is what the signal has above half the sampling frequency,
-which a plain sampling folds into the band of the analysis.
+second generation need, and the orbits are splines through the file. Then a low-pass filter takes
+away what the signal has above half the sampling frequency, as it does for the data of an
+instrument. Without the filter this part is folded into the band of the analysis.
 
 The errors are weighted with the noise and given as the loss in log-likelihood at the true
-parameters, for a signal-to-noise ratio of 1000. The measurement with more sources, masses and
-settings is described on the page "Validation" of the documentation.
+parameters, for a signal-to-noise ratio of 1000. The page "Validation" of the documentation has more
+sources.
 """
 
+import functools
 import importlib.util
 import unittest
 
@@ -21,14 +21,19 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 C_SI = 299792458.0
-T0 = 1.0e7        # start of the data [s], inside the orbit file
 HOUR = 3600.0
+T0 = 1.0e7                 # start of the data [s], inside the orbit file
+DT, HOURS = 5.0, 44        # the sampling of the ready-made synthetic fits, and pixels of one hour
+N = int(HOURS * HOUR / DT)
+FINE = 16                  # the filter starts from samples that are so many times denser
+SPAN = 2.5 * 86400.0       # the signals start this long before the merger
 
 
 def _there(*names):
     return all(importlib.util.find_spec(name) is not None for name in names)
 
 
+# ------------------------------------------------------------ the exact signal
 def _terms(channel):
     """(sign, links of the delays, link) of X (0), Y (1), Z (2), second generation.
 
@@ -44,34 +49,39 @@ def _terms(channel):
             yield sign * s, [turn(x) for x in delays + [one]], turn(two)
 
 
+@functools.lru_cache(maxsize=None)
+def _phentax():
+    from lisatools.jax.configure import configure_jax
+
+    jax = configure_jax()
+    from phentax.waveform import IMRPhenomTHM
+
+    wave = IMRPhenomTHM(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
+                        coarse_grain=False, atol=1e-12, rtol=1e-12, T=1000.0)
+    one = jax.vmap(wave._compute_strain_single)
+    return jax, wave, jax.jit(lambda t, ok, p, *rest: one(t, ok, p, *rest, p.inclination, p.phi_ref))
+
+
 class _Exact:
     """X, Y, Z without any interpolation of the signal. Times count from the merger."""
 
     BLOCK = 2 ** 13
 
-    def __init__(self, row, orbits, duration):
-        from lisatools.jax.configure import configure_jax
-
-        jax = configure_jax()
-        from phentax.waveform import IMRPhenomTHM
-
-        self.row, self.duration = row, duration
+    def __init__(self, row, orbits):
+        jax, wave, self.model = _phentax()
+        self.row = row
         t = orbits.t_base - T0 - row[10]
         x, ltt = orbits.x_base, orbits.ltt_base
         self.pos = {sc: CubicSpline(t, x[:, sc - 1]) for sc in (1, 2, 3)}
         self.ltt = {link: CubicSpline(t, ltt[:, i]) for i, link in enumerate(orbits.LINKS)}
-        wf = IMRPhenomTHM(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
-                          coarse_grain=False, atol=1e-12, rtol=1e-12, T=1000.0)
-        p, _, _, amp, phase = wf.initial_processing(
-            *[jax.numpy.atleast_1d(v) for v in row[:8]], delta_t=10.0, t_min=-duration,
-            t_ref=-row[10], f_min=7e-5)
+        p, _, _, amp, phase = wave.initial_processing(
+            *[jax.numpy.atleast_1d(v) for v in row[:8]], delta_t=10.0, t_min=-SPAN, t_ref=-row[10], f_min=7e-5)
+        self.source = (p, amp, phase)
         self.mass = float(p.M_sec[0])                 # total mass in seconds
-        one = jax.vmap(wf._compute_strain_single)
-        self.model = jax.jit(lambda t, ok: one(t, ok, p, amp, phase, p.inclination, p.phi_ref))
 
     def strain(self, t):
-        ok = (t >= -self.duration) & (t <= 500.0 * self.mass)
-        h = np.where(ok, np.asarray(self.model((t / self.mass)[None], ok[None]))[0], 0.0)
+        ok = (t >= -SPAN) & (t <= 500.0 * self.mass)
+        h = np.where(ok, np.asarray(self.model((t / self.mass)[None], ok[None], *self.source))[0], 0.0)
         c, s = np.cos(2 * self.row[7]), np.sin(2 * self.row[7])
         return h.real * c + h.imag * s, h.real * s - h.imag * c
 
@@ -99,128 +109,118 @@ class _Exact:
     def __call__(self, t):
         """X, Y, Z at the times ``t`` [s after the start of the data]."""
         t = t - self.row[10]
-        whole = np.concatenate([t, t[-1] + np.arange(1, -t.size % self.BLOCK + 1)])   # JAX compiles once
+        whole = np.concatenate([t, t[-1] + np.arange(1, -t.size % self.BLOCK + 1)])   # one shape for JAX
         return np.concatenate([self._block(x) for x in whole.reshape(-1, self.BLOCK)], axis=1)[:, :t.size]
 
 
-def _filtered_minus_sampled(h, fine):
-    """What a low-pass filter below half the sampling frequency changes; ``h`` is ``fine`` times denser."""
-    n = h.shape[-1] // fine
-    x = np.arange(h.shape[-1]) / h.shape[-1]
-    h = h * np.sin(0.5 * np.pi * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)) ** 2
+# ------------------------------------------------------------ data, noise, filter
+@functools.lru_cache(maxsize=None)
+def _data():
+    from lisatools.detector import EqualArmlengthOrbits
+    from lisatools.domains import TDSettings, WDMSettings
+    from lisatools.sensitivity import XYZ2SensitivityMatrix
+
+    # The first pixels are left out, as in the fits: path A has no signal in the first 15000 s.
+    wdm = WDMSettings(int(HOUR / DT), HOURS, DT, min_freq=2.5e-4, max_freq=2.5e-2, min_time=16 * HOUR,
+                      max_time=(HOURS - 11) * HOUR, force_backend="cpu")
+    return (EqualArmlengthOrbits(force_backend="cpu"), TDSettings(N, DT, t0=T0, force_backend="cpu"),
+            XYZ2SensitivityMatrix(wdm, model="scirdv1"))
+
+
+def _loss(h, exact):
+    """Loss in log-likelihood at the true parameters, scaled to a signal-to-noise ratio of 1000."""
+    from lisatools.diagnostic import inner_product
+    from lisatools.domains import TDSignal
+
+    _, td, noise = _data()
+    error, signal = (TDSignal(x, td).transform(noise.basis_settings) for x in (h - exact, exact))
+    return 0.5e6 * inner_product(error, error, psd=noise) / inner_product(signal, signal, psd=noise)
+
+
+def _near_merger(row):
+    """First sample and number of samples of the four hours that are filtered, and dense times in them."""
+    n = int(4 * HOUR / DT)
+    first = int(row[10] / DT) - 3 * n // 4
+    return first, n, first * DT + np.arange(n * FINE) * DT / FINE
+
+
+def _filter(sampled, dense, row):
+    """The samples of a signal after a low-pass filter below half the sampling frequency."""
+    first, n, _ = _near_merger(row)
+    x = np.arange(n * FINE) / (n * FINE)
+    h = dense * np.sin(0.5 * np.pi * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)) ** 2
     f = np.arange(n // 2 + 1) / (n // 2)
     keep = np.cos(0.5 * np.pi * np.clip((f - 0.5) / 0.45, 0, 1)) ** 2
-    return np.fft.irfft(np.fft.rfft(h)[:, :n // 2 + 1] * keep, n=n) / fine - h[:, ::fine]
+    out = sampled.copy()
+    out[:, first:first + n] += np.fft.irfft(np.fft.rfft(h)[:, :n // 2 + 1] * keep, n=n) / FINE - h[:, ::FINE]
+    return out
 
 
-class _Case:
-    """One binary in short data, with the pixels and the band of the ready-made fits."""
+def _exact(row):
+    exact = _Exact(row, _data()[0])
+    return _filter(exact(np.arange(N) * DT), exact(_near_merger(row)[2]), row)
 
-    def __init__(self, row, dt, hours):
-        from lisatools.detector import EqualArmlengthOrbits
-        from lisatools.domains import TDSettings, WDMSettings
-        from lisatools.sensitivity import XYZ2SensitivityMatrix
 
-        self.row, self.dt = np.array(row, dtype=float), dt
-        self.orbits = EqualArmlengthOrbits(force_backend="cpu")
-        Nf = int(HOUR / dt)
-        self.N = Nf * hours
-        self.t = np.arange(self.N) * dt
-        # A leaves out the first 15000 s of the data, as the fits do with their first 20 pixels
-        self.wdm = WDMSettings(Nf, hours, dt, min_freq=2.5e-4, max_freq=2.5e-2, min_time=10 * HOUR,
-                               force_backend="cpu")
-        self.td = TDSettings(self.N, dt, t0=T0, force_backend="cpu")
-        self.noise = XYZ2SensitivityMatrix(self.wdm, model="scirdv1")
-        self.duration = self.N * dt + 0.5 * 86400.0
+# ------------------------------------------------------------ the two paths
+def _path_a(row):
+    from lisatools.domains import place_td_signal_on_grid
+    from lisatools.globalfit.stock.erebor.wrappers import get_mbh_phenom_wave_gen
 
-        exact = _Exact(self.row, self.orbits, self.duration)
-        self.sampled = exact(self.t)
-        n, fine = int(4 * HOUR / dt), 16
-        i0 = int(self.row[10] / dt) - 3 * n // 4
-        self.filtered = self.sampled.copy()
-        self.filtered[:, i0:i0 + n] += _filtered_minus_sampled(
-            exact(self.t[i0] + np.arange(n * fine) * dt / fine), fine)
+    orbits, td, _ = _data()
+    gen = get_mbh_phenom_wave_gen(
+        data_td_settings=td, waveform_t0=T0, dt=DT, orbits=orbits, waveform_duration=SPAN)
+    times, channels = gen.compute_tdi_channels(*[float(v) for v in row])
+    return np.asarray(place_td_signal_on_grid(np.asarray(channels), td, times=np.asarray(times)).arr)
 
-    def pixels(self, h):
-        from lisatools.domains import TDSignal
 
-        return TDSignal(h, self.td).transform(self.wdm)
+def _path_b(row, t):
+    from lisatools.globalfit.stock.erebor.wrappers import get_mbh_tdionfly_gen
+    from lisatools.response.tdiconfig import TDIConfig
 
-    def loss(self, h, exact):
-        """Loss in log-likelihood at the true parameters, scaled to a signal-to-noise ratio of 1000."""
-        from lisatools.diagnostic import inner_product
-
-        error, signal = self.pixels(h - exact), self.pixels(exact)
-        return 0.5e6 * inner_product(error, error, psd=self.noise) / inner_product(signal, signal, psd=self.noise)
-
-    def path_a(self):
-        from lisatools.domains import place_td_signal_on_grid
-        from lisatools.globalfit.stock.erebor.wrappers import get_mbh_phenom_wave_gen
-
-        gen = get_mbh_phenom_wave_gen(
-            data_td_settings=self.td, waveform_t0=T0, dt=self.dt, orbits=self.orbits,
-            waveform_duration=self.duration)
-        times, channels = gen.compute_tdi_channels(*[float(v) for v in self.row])
-        return np.asarray(place_td_signal_on_grid(np.asarray(channels), self.td, times=np.asarray(times)).arr)
-
-    def path_b(self):
-        from lisatools.globalfit.stock.erebor.wrappers import get_mbh_tdionfly_gen
-        from lisatools.response.tdiconfig import TDIConfig
-
-        gen = get_mbh_tdionfly_gen(
-            dt=self.dt, t_start=T0, dur_s=self.duration, orbits=self.orbits,
-            tdi_config=TDIConfig("2nd generation", force_backend="cpu"))
-        m1, m2, s1, s2, dist, phi, inc, psi, lon, lat, t = [float(v) for v in self.row]
-        return np.asarray(gen(m1, m2, s1, s2, dist, phi, inc, lon, lat, psi, t,
-                              upsample_t_arr=T0 + self.t, combine=True))
+    gen = get_mbh_tdionfly_gen(dt=DT, t_start=T0, dur_s=SPAN, orbits=_data()[0],
+                               tdi_config=TDIConfig("2nd generation", force_backend="cpu"))
+    m1, m2, s1, s2, dist, phi, inc, psi, lon, lat, merger = [float(v) for v in row]
+    return np.asarray(gen(m1, m2, s1, s2, dist, phi, inc, lon, lat, psi, merger,
+                          upsample_t_arr=T0 + t, combine=True))
 
 
 @unittest.skipUnless(_there("jax", "phentax"), "needs jax and phentax")
 class MBHPathsAccuracyTest(unittest.TestCase):
-    """1.5e6 solar masses, the binary of the ready-made synthetic fits, a sample every 5 s."""
+
+    # m1, m2, s1, s2, distance [Mpc], phase, inclination, psi, longitude, latitude, merger [s]
+    ROW = np.array([1.0e6, 5.0e5, 0.5, 0.3, 1.0e4, 1.0, np.pi / 3, 0.5, 1.5, 0.3, 25.3 * HOUR + 1.234])
 
     @classmethod
     def setUpClass(cls):
-        # m1, m2, s1, s2, distance [Mpc], phase, inclination, psi, longitude, latitude, merger [s]
-        cls.case = _Case([1.0e6, 5.0e5, 0.5, 0.3, 1.0e4, 1.0, np.pi / 3, 0.5, 1.5, 0.3, 26.3 * HOUR],
-                         dt=5.0, hours=36)
+        cls.exact = _exact(cls.ROW)
 
-    def test_path_a_agrees_with_the_filtered_signal(self):
-        loss = self.case.loss(self.case.path_a(), self.case.filtered)
-        print(f"A against the filtered signal: loss in ln L at SNR 1000: {loss:.2e}")
-        self.assertLess(loss, 2e-3)
+    def test_path_a(self):
+        loss = _loss(_path_a(self.ROW), self.exact)
+        print(f"A: loss in ln L at SNR 1000: {loss:.1e}")
+        self.assertLess(loss, 1e-3)
 
     @unittest.skipUnless(_there("bbhx"), "needs bbhx")
-    def test_path_b_agrees_with_the_samples_of_the_unfiltered_signal(self):
-        b = self.case.path_b()
-        sampled = self.case.loss(b, self.case.sampled)
-        filtered = self.case.loss(b, self.case.filtered)
-        print(f"B against the samples: {sampled:.2e}; against the filtered signal: {filtered:.2e}")
-        self.assertLess(sampled, 0.1)
-        # The known limit of B: it takes the samples without a low-pass filter. If this fails
-        # because B has become better, change the page "Validation".
-        self.assertLess(filtered, 10.0)
-        self.assertGreater(filtered, 0.1)
+    def test_path_b(self):
+        """Its signal is right, and it is sampled without a low-pass filter."""
+        h = _path_b(self.ROW, np.concatenate([np.arange(N) * DT, _near_merger(self.ROW)[2]]))
+        as_it_is, filtered = _loss(h[:, :N], self.exact), _loss(_filter(h[:, :N], h[:, N:], self.ROW), self.exact)
+        print(f"B: loss in ln L at SNR 1000: {as_it_is:.1e}, with a low-pass filter {filtered:.1e}")
+        self.assertLess(filtered, 1e-3)
+        self.assertLess(as_it_is, 20.0)
 
+    def test_path_a_has_the_merger_of_a_light_binary_behind_the_sun(self):
+        """1.5e5 solar masses. The merger reaches LISA 480 s after the barycentre of the solar system,
 
-@unittest.skipUnless(_there("jax", "phentax"), "needs jax and phentax")
-class LightBinaryThatArrivesLateTest(unittest.TestCase):
-    """1e5 solar masses, with the Sun between the binary and LISA.
-
-    The merger reaches LISA some 480 s after the barycentre, but the waveform ends 250 s after the merger.
-    """
-
-    def test_path_a_has_the_merger(self):
-        from lisatools.detector import EqualArmlengthOrbits
-
-        merger = 17.3 * HOUR
-        orbits = EqualArmlengthOrbits(force_backend="cpu")
-        x = np.mean([CubicSpline(orbits.t_base, orbits.x_base[:, i])(T0 + merger) for i in range(3)], axis=0)
-        behind = np.arctan2(x[1], x[0]) + np.pi
-        case = _Case([6.0e4, 4.0e4, 0.3, 0.2, 1.0e4, 0.3, 0.9, 0.4, behind, 0.25, merger], dt=2.5, hours=24)
-        loss = case.loss(case.path_a(), case.filtered)
-        print(f"A, 1e5 solar masses, late: loss in ln L at SNR 1000: {loss:.2e}")
-        self.assertLess(loss, 1e3)
+        and the waveform ends 370 s after the merger.
+        """
+        row = self.ROW.copy()
+        row[:2] = 1.0e5, 5.0e4
+        orbits = _data()[0]
+        lisa = np.mean([CubicSpline(orbits.t_base, orbits.x_base[:, i])(T0 + row[10]) for i in range(3)], axis=0)
+        row[8] = np.arctan2(lisa[1], lisa[0]) + np.pi
+        loss = _loss(_path_a(row), _exact(row))
+        print(f"A, 1.5e5 solar masses, behind the Sun: loss in ln L at SNR 1000: {loss:.1e}")
+        self.assertLess(loss, 100.0)
 
 
 if __name__ == "__main__":
