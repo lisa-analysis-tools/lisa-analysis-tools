@@ -630,6 +630,7 @@ class ContractTest(unittest.TestCase):
         for entry in fit.recipe.stages[0].operators:
             self.assertIsInstance(entry, api.OperatorEntry)
             self.assertIsInstance(entry.runtime, api.RuntimeOperator)
+            self.assertIsInstance(entry.runtime, api.RememberingOperator)
         self.assertIsInstance(FullOperator(Metropolis(), 4), api.EveryRankOperator)
         self.assertIsInstance(line_template, api.SignalGen)
         for name in ("likelihood", "add_signal_to_residual", "remove_signal_from_residual", "__len__", "__getitem__"):

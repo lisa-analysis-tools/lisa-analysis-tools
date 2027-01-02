@@ -9,8 +9,9 @@ to survive a restart. This module writes that down:
 * :data:`RULES`, the rules in words. :mod:`lisatools.testing` checks them one by one.
 * the shapes of the arrays, below, and the types :class:`SignalGen`, :class:`Prior`, :class:`Model`,
   :class:`Containers`, :class:`State`, :class:`OperatorFunction`, :class:`RuntimeOperator`,
-  :class:`EveryRankOperator`, :class:`OperatorEntry` and :class:`BranchDeclaration`. They are for reading
-  and for a type checker. There is nothing to inherit from: any object with these parts will do.
+  :class:`EveryRankOperator`, :class:`RememberingOperator`, :class:`OperatorEntry` and
+  :class:`BranchDeclaration`. They are for reading and for a type checker. There is nothing to inherit from:
+  any object with these parts will do.
 * :data:`CONTRACT_VERSION`.
 
 **Experimental**, like the rest of the global fit: it may change in any release.
@@ -117,6 +118,7 @@ __all__ = [
     "OperatorEntry",
     "OperatorFunction",
     "Prior",
+    "RememberingOperator",
     "Residual",
     "RuntimeOperator",
     "SignalGen",
@@ -144,7 +146,8 @@ RULES: typing.Dict[str, str] = {
                "sub-state is the row of the state.",
     "own branches": "An operator changes the branches that it names as its own, and no other. With residual= it "
                     "changes, of the sources that were there, only those that it was handed.",
-    "restart": "What an operator needs for its next step is in the state, and its random numbers come from "
+    "restart": "What an operator needs for its next step is in the state, or in what it returns from "
+               "for_restart(), and its random numbers come from "
                "model.random. So a run that is loaded from its file goes on as if it had not stopped.",
     "walkers": "A walker is updated with its own residual and its own noise. So the order of the "
                "walkers makes no difference.",
@@ -251,6 +254,20 @@ class RuntimeOperator(typing.Protocol):
         starts, and the fit makes them match afterwards. The state that it returns may be the one that it
         got, changed in place, or a copy (``GFState(state, copy=True)``).
         """
+
+
+@typing.runtime_checkable
+class RememberingOperator(typing.Protocol):
+    """What an operator provides that remembers something from one step to the next, and wants it back after a
+    restart: a counter, a step size, a table. Without these two methods it begins anew, which is correct as well,
+    but it gives another chain. Experimental."""
+
+    def for_restart(self) -> typing.Tuple[dict, dict]:
+        """``(shared, own)``, asked whenever a row is saved: what is the same on every rank, and what belongs to the
+        walkers of this rank. Names, and for each a number, a short text, ``None``, an array or a dict of these."""
+
+    def after_restart(self, shared: dict, own: dict) -> None:
+        """Take it back, once, before the first step. ``own`` is empty when the walkers are divided in another way."""
 
 
 @typing.runtime_checkable

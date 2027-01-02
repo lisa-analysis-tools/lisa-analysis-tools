@@ -232,6 +232,7 @@
     OperatorFunction
     Prior
     RULES
+    RememberingOperator
     Residual
     RuntimeOperator
     SignalGen
