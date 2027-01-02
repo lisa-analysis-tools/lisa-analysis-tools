@@ -1,10 +1,6 @@
 [
  {
-  "name": "equal",
-  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits equal --days 6 --merger 4 --dt 5 2.5 --no-shift --conventions --check 1:20 8:20 --scales 192 --out equal.json"
- },
- {
-  "name": "equalshort",
-  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits equal --days 3 --merger 2 --dt 5 --no-shift --conventions --check 1:20 --scales 192 --out equalshort.json"
+  "name": "diag",
+  "run": "python $CODE/diag.py"
  }
 ]
