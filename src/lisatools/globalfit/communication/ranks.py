@@ -163,7 +163,6 @@ class RankPlacement:
             shared-memory ``Split_type``).
         w0: First walker of the rank's block (``0`` for SAVER / SPARE).
         w1: One past the last walker of the block (``0`` for SAVER / SPARE).
-        n_compute: How many ranks compute, this one included. ``1`` in one process.
     """
 
     rank: int
@@ -184,7 +183,8 @@ class RankPlacement:
     block_index: int = 0
     #: this rank's position among the R ranks sharing that block (lead = 0)
     replica_index: int = 0
-    #: how many ranks compute, the head included (:attr:`WalkerBlockLayout.n_compute`)
+    #: how many ranks compute, the head included (:attr:`WalkerBlockLayout.n_compute`);
+    #: 1 in one process
     n_compute: int = 1
 
 
