@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -102,10 +103,9 @@ class RunScripts(unittest.TestCase):
                 text, changes = launch.launcher(self.site, run, "name", sets)
                 self.assertEqual(subprocess.run(["bash", "-n"], input=text, text=True).returncode, 0)
                 # a setting that nobody reads would be given for nothing
-                with open(launch.KNOWN) as f:
-                    known = f.read()
+                known = runpy.run_path(launch.REGISTER)["our_names"]()
                 for name in set(sets) - launch.exports(text):
-                    self.assertIn(f'"{name}"', known, f"{name} is neither in the launcher nor read by lisatools")
+                    self.assertIn(name, known, f"{name} is neither in the launcher nor read by lisatools")
                 self.assertNotIn("/shared/", "\n".join(x for x in changes.split("\n") if x.startswith("+")))
 
     def test_the_copy_of_the_nine_month_run_starts_its_noise_from_itself(self):

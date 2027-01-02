@@ -28,6 +28,7 @@ PAGES = [
     "docs/source/start/troubleshooting.md",
     "docs/source/howto/add_a_source.md",
     "docs/source/howto/three_ways_in.md",
+    "docs/source/howto/check_your_plugin.md",
     "docs/source/howto/configure_a_run.md",
     "docs/source/concepts/how_the_global_fit_works.md",
     "docs/source/concepts/memory.md",

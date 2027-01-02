@@ -32,6 +32,7 @@ import pandas as pd
 import seaborn as sns
 
 from lisatools.globalfit.hdfbackend import GFHDFBackend
+from lisatools.utils.env_register import read_env
 
 import logging
 
@@ -68,8 +69,7 @@ def set_plotting_style(background_color: str = "white", front_color: str = "blac
     # renders the same labels with no subprocess, so LaTeX is now opt-in via
     # LISATOOLS_USETEX=1 rather than "on whenever latex happens to exist".
     _has_latex = (
-        os.environ.get("LISATOOLS_USETEX", "0") not in ("0", "")
-        and shutil.which("latex") is not None
+        read_env("LISATOOLS_USETEX") not in ("0", "") and shutil.which("latex") is not None
     )
     mpl.rcParams["text.usetex"] = _has_latex  # Use LaTeX for text rendering
     if _has_latex:
@@ -333,8 +333,7 @@ def base_branch_plots(
             # Opt-in, same reason as set_plotting_style: LaTeX text layout
             # costs a subprocess per label.
             "usetex": (
-                os.environ.get("LISATOOLS_USETEX", "0") not in ("0", "")
-                and shutil.which("latex") is not None
+                read_env("LISATOOLS_USETEX") not in ("0", "") and shutil.which("latex") is not None
             ),
             "spacing": 1.5,
         }

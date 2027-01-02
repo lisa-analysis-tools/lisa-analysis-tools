@@ -98,7 +98,8 @@ for model, state in run.sample(iterations=100):
 A function that samples a branch uses `branch_view(model, state, "line")`
 (`globalfit/branchview.py`): the residual without the branch, a likelihood, and
 `commit`, which keeps residual and parameters in step. The how-to page "Three
-ways in" has the full story.
+ways in" has the full story. `lisatools.testing.check_move` checks any move, a
+function or a full one, in small synthetic fits.
 
 Bookkeeping the framework owns for a function move: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out

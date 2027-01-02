@@ -65,6 +65,7 @@ NOT_A_BIRTH = {
     "EMRIKerrDomainPrior": "prior of the EMRIs, whose number is fixed",
     "AmplitudeFrequencySNRPrior": "no fit uses it", "SNRPrior": "no fit uses it",
     "GBPriorWrap": "no fit uses it",
+    "Prior": "a description of what the contract for plug-ins asks of a prior, no density (globalfit/api.py)",
 }
 
 

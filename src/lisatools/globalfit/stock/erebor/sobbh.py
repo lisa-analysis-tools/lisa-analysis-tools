@@ -131,7 +131,7 @@ class SOBBHSettings(Settings):
     s1_lims: typing.List[float] = dataclasses.field(default_factory=list)
     s2_lims: typing.List[float] = dataclasses.field(default_factory=list)
     # per-leaf ladder size for the add/remove move (engine is cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("SOBBH_NTEMPS", 8, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("SOBBH_NTEMPS"))
     f_low_lims: typing.List[float] = dataclasses.field(default_factory=list)
     waveform_kwargs: Optional[dict] = None
     injection: Optional[np.ndarray] = None
@@ -148,22 +148,14 @@ class SOBBHSettings(Settings):
     inner_moves: Optional[typing.List[Move]] = None
     # default inner-move stack when ``inner_moves`` is unset: "eigen"
     # (information-matrix eigen-axis jump) or "stretch" (legacy escape)
-    inner_move_kind: str = dataclasses.field(
-        default_factory=env_default("SOBBH_INNER_MOVE_KIND", "eigen", str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_REFRESH", 10, int)
-    )
-    eigen_info: str = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_INFO", "gram", eigen_info_route)
-    )
+    inner_move_kind: str = dataclasses.field(default_factory=env_default("SOBBH_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_INFO", cast=eigen_info_route))
     # table scope: "walker_max" (default) takes one table per rung, at the
     # walker with the highest likelihood; "per_walker" gives every
     # (temperature, walker) point its own table, which SOBBH's batched
     # scorer makes affordable
-    eigen_table_scope: str = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_SCOPE", "walker_max", str)
-    )
+    eigen_table_scope: str = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_SCOPE"))
     num_prop_repeats: Optional[int] = 10
     # TODO check: keep/remove/document -- field has no reader anywhere (legacy search temp-file key)
     sobbh_search_file_key: Optional[str] = "_sobbh_search_tmp_file"
@@ -171,80 +163,42 @@ class SOBBHSettings(Settings):
     # Same meaning as the EMRISettings fields of the same names
     # (SOBBH_LADDER_RESET_ON_RESUME / SOBBH_LADDER_REANCHOR_NATS /
     # SOBBH_EIGEN_JUMP_MIX / SOBBH_EIGEN_JUMP_FACTOR).
-    ladder_reset_on_resume: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_RESET_ON_RESUME", False, bool)
-    )
-    ladder_reanchor_nats: float = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_REANCHOR_NATS", 60.0, float)
-    )
+    ladder_reset_on_resume: bool = dataclasses.field(default_factory=env_default("SOBBH_LADDER_RESET_ON_RESUME"))
+    ladder_reanchor_nats: float = dataclasses.field(default_factory=env_default("SOBBH_LADDER_REANCHOR_NATS"))
     # Cap on the default ladder's top temperature (None = eryn's uncapped
     # ~25 % spacing, T ~ 150 at 8 rungs). See common.default_source_ladder.
-    ladder_tmax: Optional[float] = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TMAX", 6.0, float)
-    )
+    ladder_tmax: Optional[float] = dataclasses.field(default_factory=env_default("SOBBH_LADDER_TMAX"))
     # SNR-keyed per-leaf ladders (ruling 2026-10-18; default OFF): same meaning
     # as the EMRISettings fields of the same names (SOBBH_LADDER_TOP_SNR /
     # _TMAX_MIN / _TOP_SNR_REFRESH / _TOP_SNR_REFRESH_PE).
-    ladder_top_snr: float = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TOP_SNR", 0.0, top_snr_value)
-    )
-    ladder_tmax_min: float = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TMAX_MIN", 4.0, float)
-    )
-    ladder_top_snr_refresh: int = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TOP_SNR_REFRESH", 0, int)
-    )
+    ladder_top_snr: float = dataclasses.field(default_factory=env_default("SOBBH_LADDER_TOP_SNR", cast=top_snr_value))
+    ladder_tmax_min: float = dataclasses.field(default_factory=env_default("SOBBH_LADDER_TMAX_MIN"))
+    ladder_top_snr_refresh: int = dataclasses.field(default_factory=env_default("SOBBH_LADDER_TOP_SNR_REFRESH"))
     ladder_top_snr_refresh_pe: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TOP_SNR_REFRESH_PE", False, bool)
+        default_factory=env_default("SOBBH_LADDER_TOP_SNR_REFRESH_PE")
     )
-    eigen_jump_mix: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_JUMP_MIX", 0.1, float)
-    )
-    eigen_jump_factor: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_JUMP_FACTOR", 3.0, float)
-    )
+    eigen_jump_mix: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_JUMP_MIX"))
+    eigen_jump_factor: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_JUMP_FACTOR"))
     # Same meaning as EMRISettings.eigen_axis_adapt (SOBBH_EIGEN_AXIS_ADAPT;
     # SOBBH_EIGEN_ADAPT_VISITS / SOBBH_EIGEN_ADAPT_MIN_VISITS on the move).
-    eigen_axis_adapt: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ADAPT", True, bool)
-    )
+    eigen_axis_adapt: bool = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ADAPT"))
     # Same meaning as EMRISettings.eigen_adapt_pool / eigen_temper_sigmas
     # (SOBBH_EIGEN_ADAPT_POOL / SOBBH_EIGEN_TEMPER_SIGMAS; ruling 2026-10-15).
-    eigen_adapt_pool: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_ADAPT_POOL", True, bool)
-    )
-    eigen_temper_sigmas: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_TEMPER_SIGMAS", True, bool)
-    )
+    eigen_adapt_pool: bool = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_ADAPT_POOL"))
+    eigen_temper_sigmas: bool = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_TEMPER_SIGMAS"))
     # Same meaning as EMRISettings.eigen_adapt_max_factor
     # (SOBBH_EIGEN_ADAPT_MAX_FACTOR, default 100; <= 0 or inf = no cap).
-    eigen_adapt_max_factor: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_ADAPT_MAX_FACTOR", 100.0, float)
-    )
+    eigen_adapt_max_factor: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_ADAPT_MAX_FACTOR"))
     # Same meaning as the EMRISettings fields of the 2026-10-18 audit
     # (SOBBH_EIGEN_AXIS_ACC_LOG / _TUNE / _MIN / _MAX / _FACTOR,
     # SOBBH_DE_JUMP_MIX / _MODE_FRAC).
-    eigen_axis_acc_log: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_LOG", True, bool)
-    )
-    eigen_axis_acc_tune: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_TUNE", True, bool)
-    )
-    eigen_axis_acc_min: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_MIN", 0.1, float)
-    )
-    eigen_axis_acc_max: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_MAX", 0.5, float)
-    )
-    eigen_axis_acc_factor: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_FACTOR", 2.0, float)
-    )
-    de_jump_mix: float = dataclasses.field(
-        default_factory=env_default("SOBBH_DE_JUMP_MIX", 0.2, float)
-    )
-    de_jump_mode_frac: float = dataclasses.field(
-        default_factory=env_default("SOBBH_DE_JUMP_MODE_FRAC", 0.5, float)
-    )
+    eigen_axis_acc_log: bool = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_LOG"))
+    eigen_axis_acc_tune: bool = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_TUNE"))
+    eigen_axis_acc_min: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_MIN"))
+    eigen_axis_acc_max: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_MAX"))
+    eigen_axis_acc_factor: float = dataclasses.field(default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_FACTOR"))
+    de_jump_mix: float = dataclasses.field(default_factory=env_default("SOBBH_DE_JUMP_MIX"))
+    de_jump_mode_frac: float = dataclasses.field(default_factory=env_default("SOBBH_DE_JUMP_MODE_FRAC"))
 
 
 class SOBBHSetup(Setup):

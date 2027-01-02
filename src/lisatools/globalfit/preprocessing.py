@@ -68,6 +68,7 @@ from ..domains import (
 )
 from ..utils.optional import optional_import
 from ..utils.utility import get_array_module
+from ..utils.env_register import read_env
 
 if TYPE_CHECKING:
     from mojito import MojitoL1File
@@ -155,7 +156,7 @@ def find_stream_file(folder: str, label: str, env_var: str) -> str:
         ValueError: Several ``.h5`` files and not exactly one ``{label}_``
             match.
     """
-    override = os.environ.get(env_var, "").strip()
+    override = read_env(env_var, "").strip()
     if override:
         path = override if os.path.isabs(override) else os.path.join(folder, override)
         if not os.path.exists(path):
@@ -217,7 +218,7 @@ def find_combined_file(folder: str) -> str:
         ValueError: Several ``.h5`` files and not exactly one ``COMBINED_``
             match.
     """
-    override = os.environ.get("MOJITO_COMBINED_FILE", "").strip()
+    override = read_env("MOJITO_COMBINED_FILE").strip()
     if override:
         path = override if os.path.isabs(override) else os.path.join(folder, override)
         if not os.path.exists(path):

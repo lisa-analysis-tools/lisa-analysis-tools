@@ -249,10 +249,8 @@ class EreborGeneralSettings(GeneralSettings):
     """
 
     # --- run shape (env-backed) ---
-    num_iterations: int = dataclasses.field(
-        default_factory=env_default("NUM_ITERATIONS", 500, int)
-    )
-    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
+    num_iterations: int = dataclasses.field(default_factory=env_default("NUM_ITERATIONS"))
+    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS"))
     # multi-rank layout (design spec 2026-09-15, Decision 2). ``gpus_per_rank``
     # None = AUTO: a lone compute rank on a node drives the node's whole
     # ``gpus`` pool (today's in-process multi-GPU run at ``-n 1``); several
@@ -260,10 +258,8 @@ class EreborGeneralSettings(GeneralSettings):
     # of the two may exceed 1. Plain attributes, never headline knobs.
     # (Plain ``#`` comments: the class docstring's Attributes section documents
     # these fields, so they are not rendered twice.)
-    gpus_per_rank: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GPUS_PER_RANK", None, int)
-    )
-    ranks_per_gpu: int = dataclasses.field(default_factory=env_default("RANKS_PER_GPU", 1, int))
+    gpus_per_rank: typing.Optional[int] = dataclasses.field(default_factory=env_default("GPUS_PER_RANK"))
+    ranks_per_gpu: int = dataclasses.field(default_factory=env_default("RANKS_PER_GPU"))
     # R -- compute ranks sharing ONE walker block, the axis that makes
     # ``n_gpus > nwalkers`` legal (2026-09-23). ``None`` = AUTO:
     # ``n_blocks = gcd(nwalkers, n_compute)``, i.e. maximize walker blocks
@@ -271,9 +267,7 @@ class EreborGeneralSettings(GeneralSettings):
     # sublinear in block width) while a replica costs a whole ACA. An int
     # pins it and must divide the compute-rank count. ``1`` forces today's
     # walker-block layout and then ``nwalkers`` must divide ``n_compute``.
-    ranks_per_block: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("RANKS_PER_BLOCK", None, int)
-    )
+    ranks_per_block: typing.Optional[int] = dataclasses.field(default_factory=env_default("RANKS_PER_BLOCK"))
     # RETIRED as a tempering knob: the engine runs cold-chain only (each
     # branch tempers internally; see the per-branch <BRANCH>_NTEMPS knobs).
     # A set NTEMPS env var raises. erebor.blank overrides this field to keep
@@ -288,34 +282,24 @@ class EreborGeneralSettings(GeneralSettings):
     # of a 5.4 min PE iteration; 0.5 s at 1.5 GB). Every row still goes to
     # the store itself; only a store damaged by a kill during a write falls
     # back to the copy. Production scripts export BACKUP_ITER=10 (2026-09-14).
-    backup_iter: int = dataclasses.field(default_factory=env_default("BACKUP_ITER", 1, int))
+    backup_iter: int = dataclasses.field(default_factory=env_default("BACKUP_ITER"))
     # Keep every so many-th row of the hot temperatures, and the latest (env HOT_ROWS_EVERY).
-    hot_rows_every: int = dataclasses.field(default_factory=env_default("HOT_ROWS_EVERY", 10, int))
+    hot_rows_every: int = dataclasses.field(default_factory=env_default("HOT_ROWS_EVERY"))
     # Continue a store with other data than it was made with (env ON_OTHER_DATA).
-    on_other_data: str = dataclasses.field(default_factory=env_default("ON_OTHER_DATA", "refuse", str))
+    on_other_data: str = dataclasses.field(default_factory=env_default("ON_OTHER_DATA"))
     main_file_key: str = "testing"
     # Diagnostic plotting during the run. MAKE_DIAGNOSTIC_PLOTS=0 disables the eryn
     # diagnostic plots entirely (fastest, and dodges plot-only crashes);
     # PLOT_ITERATIONS sets how many sampler iterations between plot refreshes.
-    make_diagnostic_plots: bool = dataclasses.field(
-        default_factory=env_default("MAKE_DIAGNOSTIC_PLOTS", True, bool)
-    )
+    make_diagnostic_plots: bool = dataclasses.field(default_factory=env_default("MAKE_DIAGNOSTIC_PLOTS"))
     # Console verbosity (headline knob; env VERBOSE). Default: quiet — logs
     # go to the run's log files only, no progress bars.
-    verbose: bool = dataclasses.field(default_factory=env_default("VERBOSE", False, bool))
+    verbose: bool = dataclasses.field(default_factory=env_default("VERBOSE"))
     # None -> follow verbose (see GeneralSettings.progress). Env: PROGRESS.
-    progress: typing.Optional[bool] = dataclasses.field(
-        default_factory=env_default("PROGRESS", None, bool)
-    )
-    plot_iterations: int = dataclasses.field(
-        default_factory=env_default("PLOT_ITERATIONS", 100, int)
-    )
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "erebor_run")
-    )
+    progress: typing.Optional[bool] = dataclasses.field(default_factory=env_default("PROGRESS"))
+    plot_iterations: int = dataclasses.field(default_factory=env_default("PLOT_ITERATIONS"))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME"))
 
     # --- coarse real-WDM likelihood (shared by the noise variants and
     #     all_sources; lifted from NoiseGeneralSettings, plan-2 T3) ---
@@ -324,56 +308,34 @@ class EreborGeneralSettings(GeneralSettings):
     # all-source run additionally needs coarse_gpu_mode != "off" and builds a
     # CoarseWDMRuntime sidecar (per-walker statistics) instead — the fine
     # backend stays canonical and source moves never see coarse state.
-    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 1, int))
-    coarse_use_ws: bool = dataclasses.field(
-        default_factory=env_default("COARSE_USE_WS", True, bool)
-    )
-    coarse_fiducial: str = dataclasses.field(
-        default_factory=env_default("COARSE_FIDUCIAL", "injection", str)
-    )
+    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q"))
+    coarse_use_ws: bool = dataclasses.field(default_factory=env_default("COARSE_USE_WS"))
+    coarse_fiducial: str = dataclasses.field(default_factory=env_default("COARSE_FIDUCIAL"))
     # "off" | "search_approx" (optimization stages only; not a posterior
     # sampler) | "delayed_acceptance" (the only coarse mode valid for
     # production PE: stage-1 coarse screen, stage-2 fine correction).
-    coarse_gpu_mode: str = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_MODE", "off", str)
-    )
-    coarse_gpu_batch_bytes: int = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_BATCH_BYTES", 256 * 1024 * 1024, int)
-    )
-    coarse_gpu_debug: bool = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_DEBUG", False, bool)
-    )
+    coarse_gpu_mode: str = dataclasses.field(default_factory=env_default("COARSE_GPU_MODE"))
+    coarse_gpu_batch_bytes: int = dataclasses.field(default_factory=env_default("COARSE_GPU_BATCH_BYTES"))
+    coarse_gpu_debug: bool = dataclasses.field(default_factory=env_default("COARSE_GPU_DEBUG"))
 
     # --- grid / domain targets (env-backed) ---
     # ``Tobs`` (inherited) stays None; the build derives it as Nf*Nt*dt.
     dt: float = 2.5
-    tobs_target: float = dataclasses.field(
-        default_factory=env_default("TOBS_TARGET", 90 * 86400.0, float)
-    )
+    tobs_target: float = dataclasses.field(default_factory=env_default("TOBS_TARGET"))
     # Fixed-grid override: when BOTH are set, the WDM grid is (nf, nt)
     # directly (Tobs = nf*nt*dt) instead of adjust_to_even_bins on
     # tobs_target / the wavelet-duration bounds.
     nf: typing.Optional[int] = None
     nt: typing.Optional[int] = None
-    wavelet_duration_min: float = dataclasses.field(
-        default_factory=env_default("WAVELET_DURATION_MIN", 3600.0, float)
-    )
-    wavelet_duration_max: float = dataclasses.field(
-        default_factory=env_default("WAVELET_DURATION_MAX", 4400.0, float)
-    )
+    wavelet_duration_min: float = dataclasses.field(default_factory=env_default("WAVELET_DURATION_MIN"))
+    wavelet_duration_max: float = dataclasses.field(default_factory=env_default("WAVELET_DURATION_MAX"))
     # Env-backed per the stock convention (knob = capitalized field name):
     # these were plain defaults, so MIN_FREQ/MAX_FREQ in the environment
     # were SILENTLY ignored — the exact failure mode rule 0 warns about.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float)
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ"))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
     window_type: str = "tukey"
-    window_tukey_alpha: float = dataclasses.field(
-        default_factory=env_default("WINDOW_TUKEY_ALPHA", 0.05, float)
-    )
+    window_tukey_alpha: float = dataclasses.field(default_factory=env_default("WINDOW_TUKEY_ALPHA"))
     # None -> auto from the data-taper alpha. EDGE_CROP_WAVELETS is THE
     # uniform edge-exclusion knob (user ruling 2026-08-19): it sets the ONE
     # domain [min_time, max_time] every likelihood-facing WDMSettings
@@ -382,9 +344,7 @@ class EreborGeneralSettings(GeneralSettings):
     # min/max_freq still free to vary per source. Candidate for the
     # edge-localized sig-het h_h inflation: 60 (covers the old 54-layer
     # taper region; costs 2x60/Nt of the data).
-    edge_crop_wavelets: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("EDGE_CROP_WAVELETS", None, int)
-    )
+    edge_crop_wavelets: typing.Optional[int] = dataclasses.field(default_factory=env_default("EDGE_CROP_WAVELETS"))
     # Deterministic taper width in WDM wavelets (each Nf*dt seconds). When
     # > 0 this OVERRIDES window_tukey_alpha with 2*K/Nt: the taper is a
     # fixed ABSOLUTE duration set by the wavelet grid, not a fraction of
@@ -398,9 +358,7 @@ class EreborGeneralSettings(GeneralSettings):
     # by the edge crop (min_time/max_time, auto = max(20, taper+4), floor
     # dominating), so the analysis always sees window == 1 on clean
     # wavelets. 0 = legacy fraction-of-Tobs via window_tukey_alpha.
-    window_taper_wavelets: int = dataclasses.field(
-        default_factory=env_default("WINDOW_TAPER_WAVELETS", 2, int)
-    )
+    window_taper_wavelets: int = dataclasses.field(default_factory=env_default("WINDOW_TAPER_WAVELETS"))
 
     # --- TDI / channels ---
     tdi_chan: str = "XYZ"
@@ -413,9 +371,7 @@ class EreborGeneralSettings(GeneralSettings):
     # defaults "mojito"; all_sources also keeps legacy "sangria"). One assignment (or
     # DATA_MODE=<mode>) swaps the whole data pipeline; an explicit
     # ``data_processor_class`` always wins over this knob.
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "mojito", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE"))
     # Start time of the synthetic data stream (mojito/sangria modes pull the
     # start from the data files). Default 10,000 s — NOT 0 — so the TDI2
     # warm-up look-back (output at t needs orbit data back to t - ~8
@@ -424,22 +380,12 @@ class EreborGeneralSettings(GeneralSettings):
     # (they would be NaN-scrubbed to zero).
     synthetic_t_start: float = 10_000.0
     mojito_data_path: str = dataclasses.field(
-        default_factory=env_default(
-            "MOJITO_DATA_PATH",
-            # Home-relative so the same default resolves on any machine
-            # (laptop /Users/<u>, cluster /home/<u>); override with
-            # MOJITO_DATA_PATH when the cache lives elsewhere.
-            os.path.expanduser(
-                "~/.mojito_cache/brickmarket/mojito_light_v1_0_0/"
-            ),
-        )
+        default_factory=env_default("MOJITO_DATA_PATH")
     )
     # --- mojito NOISE brick (proper noise) ---
     # Explicit path to a mojito NOISE L1 file. None -> auto-discover
     # ``<mojito_data_path>/data/INSTRUMENT/L1/NOISE_*``.
-    noise_file: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("NOISE_FILE", None, str)
-    )
+    noise_file: typing.Optional[str] = dataclasses.field(default_factory=env_default("NOISE_FILE"))
     # Fixed-PSD variants (gb_no_fg, full_year_combined): read the
     # instrument-noise parameters off the NOISE brick's tabulated estimates
     # (linear least-squares of the analytic model, see
@@ -447,15 +393,8 @@ class EreborGeneralSettings(GeneralSettings):
     # the hardcoded stock levels. None -> auto: True when the run uses mojito
     # data and the brick is found; explicit True errors if the brick is
     # missing; False keeps the stock analytic levels.
-    psd_from_noise_file: typing.Optional[bool] = dataclasses.field(
-        default_factory=env_default("PSD_FROM_NOISE_FILE", None, bool)
-    )
-    ldc_source_file: str = dataclasses.field(
-        default_factory=env_default(
-            "LDC_SOURCE_FILE",
-            "LDC2_sangria_training_v2.h5",
-        )
-    )
+    psd_from_noise_file: typing.Optional[bool] = dataclasses.field(default_factory=env_default("PSD_FROM_NOISE_FILE"))
+    ldc_source_file: str = dataclasses.field(default_factory=env_default("LDC_SOURCE_FILE"))
     source_types: typing.Tuple[str, ...] = ("GB",)
     orbits_frame: str = "icrs"
 
@@ -469,33 +408,27 @@ class EreborGeneralSettings(GeneralSettings):
     # :meth:`EreborFit.resolve_data_source`). Explicit injection tables
     # always win over either mode.
     synthetic_injections: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SYNTHETIC_INJECTIONS", None, str)
+        default_factory=env_default("SYNTHETIC_INJECTIONS")
     )
-    synthetic_injection_seed: int = dataclasses.field(
-        default_factory=env_default("SYNTHETIC_INJECTION_SEED", 1234, int)
-    )
+    synthetic_injection_seed: int = dataclasses.field(default_factory=env_default("SYNTHETIC_INJECTION_SEED"))
 
     # --- fixed sensitivity (used when no psd branch is present) ---
     fixed_psd_params: typing.Optional[typing.List[float]] = None
 
     # --- compute backend (construction-time choice; sprint rule) ---
     # USE_GPU=0 forces CPU even when cupy is present; unset -> auto-detect.
-    use_gpu: typing.Optional[bool] = dataclasses.field(
-        default_factory=env_default("USE_GPU", None, bool)
-    )
+    use_gpu: typing.Optional[bool] = dataclasses.field(default_factory=env_default("USE_GPU"))
     # GPU_BACKEND selects the lisatools/gbgpu backend wheel flavor
     # (cuda11x / cuda12x / cuda13x); only consulted when the GPU is active.
     # Default "auto" -> resolve_compute detects the wheel matching this
     # machine's cupy runtime at build time, so a non-propagated GPU_BACKEND
     # env var can't silently pick the wrong flavor. An explicit value
     # (env or kwarg) is always honored verbatim.
-    gpu_backend: str = dataclasses.field(
-        default_factory=env_default("GPU_BACKEND", "auto", str)
-    )
+    gpu_backend: str = dataclasses.field(default_factory=env_default("GPU_BACKEND"))
     # GPUS: comma-separated device indices (e.g. "0" or "2,3"); unset ->
     # device 0 when the GPU is active.
     gpus: typing.Optional[typing.List[int]] = dataclasses.field(
-        default_factory=env_default("GPUS", None, _parse_gpu_list)
+        default_factory=env_default("GPUS", cast=_parse_gpu_list)
     )
 
     @property

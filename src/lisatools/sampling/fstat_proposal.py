@@ -118,6 +118,7 @@ from .gb_observable_basis import (
     mc_floor_for_fdot,
     r_from_fdot,
 )
+from ..utils.env_register import REGISTER, default_of, read_env
 
 __all__ = [
     "GridSpec",
@@ -160,83 +161,57 @@ __all__ = [
 
 
 # ======================================================================
-# FSTAT_* environment knobs -- the single source of truth for defaults.
-# The grid-prep script, the search runner, and the selection helpers all
-# resolve knobs through here; an explicit environment value always wins.
+# FSTAT_* environment knobs. Their defaults are in lisatools.utils.env_register;
+# an explicit environment value always wins. Why some defaults are what they are:
+#
+# FSTAT_PEAK_MIN_SNR, 8. The SELECTION FLOOR, F = SNR^2 / 2. Raised 5.0 -> 8.0
+# (user ruling 2026-08-17) because 5.0 is a PER-TRIAL cut with no look-elsewhere
+# correction. Under the null 2F ~ chi2_4, so F >= 12.5 has p = 5.0e-5 per
+# evaluation -- and a comb is millions of evaluations. Measured on the
+# high-f probe: 4,321 f0 nodes x 256 sky = 1,106,176 evaluations predicts
+# 56 false peaks; the fit returned 81, of which 58 sat >50 bins from the
+# ONLY real source in the window. The birth proposal was drawing from a
+# peak list that was ~98% noise, which is what populated 2-7 leaves
+# against one source. At SNR 8 (F = 32) the expected false count is
+# 5e-7 on that comb and 4e-5 on a full-band production comb -- i.e. zero
+# at any size we run, and the threshold no longer needs to scale with the
+# window. COST: peak boxes are no longer fitted for injections whose
+# node F-stat SNR is below 8; the 0.3-weight comb component still
+# proposes births there, so those sources are reachable, just not via a
+# refined peak box.
+#
+# FSTAT_PEAKS_PER_BAND, 200 (35 before 2026-08-12): 35 truncated real-data
+# bands, and the sig-het comb + stage B is fast enough that the cap should
+# not bind.
+#
+# FSTAT_N_ALPHA, FSTAT_N_SINDELTA, 8. STAGE-B SKY: a FLOOR-and-override pair, not
+# the grid. Setting EITHER pins the sky to a fixed n_alpha x n_sd and turns
+# the f0-adaptive sky off for the whole fit (a line is logged saying
+# so). Left unset, stage B sizes its sky per box from
+# ``fstat_gridfit.sky_nodes_required`` -- the same law stage A uses --
+# and factorizes it with ``stage_b_sky_axes``. The old fixed 8x8 was up
+# to 8x COARSER than the stage-A scan that produced its own input, and
+# spent 64 evaluations on only 44 distinct sky directions.
+#
+# FSTAT_COMB_WEIGHT, 0.3. 2026-07 study (band75): unboxed-source coverage scales
+# ~linearly with w while boxed mass drops only ~9% at 0.3 (the linear-in-F
+# comb concentrates on the same loud sources); off-source waste flat ~5.5%
+# (floor-only) at any w.
 # ======================================================================
-FSTAT_KNOB_DEFAULTS = {
-    "FSTAT_BATCH": 4096,           # kernel rows per get_fstat_ll_wdm call
-    # SELECTION FLOOR, F = SNR^2 / 2. Raised 5.0 -> 8.0 (user ruling
-    # 2026-08-17) because 5.0 is a PER-TRIAL cut with no look-elsewhere
-    # correction. Under the null 2F ~ chi2_4, so F >= 12.5 has p = 5.0e-5 per
-    # evaluation -- and a comb is millions of evaluations. Measured on the
-    # high-f probe: 4,321 f0 nodes x 256 sky = 1,106,176 evaluations predicts
-    # 56 false peaks; the fit returned 81, of which 58 sat >50 bins from the
-    # ONLY real source in the window. The birth proposal was drawing from a
-    # peak list that was ~98% noise, which is what populated 2-7 leaves
-    # against one source. At SNR 8 (F = 32) the expected false count is
-    # 5e-7 on that comb and 4e-5 on a full-band production comb -- i.e. zero
-    # at any size we run, and the threshold no longer needs to scale with the
-    # window. COST: peak boxes are no longer fitted for injections whose
-    # node F-stat SNR is below 8; the 0.3-weight comb component still
-    # proposes births there, so those sources are reachable, just not via a
-    # refined peak box.
-    "FSTAT_PEAK_MIN_SNR": 8.0,
-    "FSTAT_PEAKS_PER_BAND": 200,   # per-sub-band peak cap (35 -> 200,
-                                   #   2026-08-12: 35 truncated real-data
-                                   #   bands; sig-het comb+stage-B is fast
-                                   #   enough that the cap should not bind)
-    "FSTAT_PEAK_HALF_MHZ": 2.5e-3, # peak-box f0 half width [mHz]
-    "FSTAT_MC_MIN": 0.01,          # Mc grid-box floor
-    "FSTAT_N_MC": 3,               # Mc floor; the AUTO path scales it with
-                                   #   the box's fdot span (fstat_n_mc)
-    # STAGE-B SKY. These two are now a FLOOR-and-override pair, not the
-    # grid: setting EITHER pins the sky to a fixed n_alpha x n_sd and turns
-    # the f0-adaptive sky off for the whole fit (a line is logged saying
-    # so). Left unset, stage B sizes its sky per box from
-    # ``fstat_gridfit.sky_nodes_required`` -- the same law stage A uses --
-    # and factorizes it with ``stage_b_sky_axes``. The old fixed 8x8 was up
-    # to 8x COARSER than the stage-A scan that produced its own input, and
-    # spent 64 evaluations on only 44 distinct sky directions.
-    "FSTAT_N_ALPHA": 8,
-    "FSTAT_N_SINDELTA": 8,
-    # INERT, and kept only so this table still documents the name. The comb
-    # reads FSTAT_COMB_NSKY straight from os.environ (run_comb_scan), NOT
-    # through fstat_knob, so this value has never been used -- and it is 2.7
-    # to 85x below what the adaptive path actually picks. Routing it through
-    # fstat_knob "for consistency" would silently drop the comb to 6 sky
-    # points at every frequency. Set the ENV var to pin it; leave this be.
-    "FSTAT_COMB_NSKY": 6,
-    "FSTAT_FLOOR_EPS": 0.1,        # uniform-floor mixture weight
-    "FSTAT_COMB_WEIGHT": 0.3,      # comb component weight. 2026-07 study
-                                   #   (band75): unboxed-source coverage
-                                   #   scales ~linearly with w while boxed
-                                   #   mass drops only ~9% at 0.3 (the
-                                   #   linear-in-F comb concentrates on the
-                                   #   same loud sources); off-source waste
-                                   #   flat ~5.5% (floor-only) at any w.
-    "FSTAT_MC_ETA": 1.0,           # AUTO Mc density: node spacing in
-                                   #   fdot-coherence widths 1/(pi Tobs^2)
-                                   #   (see fstat_n_mc)
-    "FSTAT_PEAK_SAMPLING": "grid", # production draw layer (gmm = option)
-    "FSTAT_FIT_GMM": 0,            # prep-time GMM fit is OPT-IN
-    "FSTAT_GMM_SAMPLES": 4096,     # GMM fit: draws per box
-    "FSTAT_GMM_MAX_COMP": 12,      # GMM fit: max components per box
-    "FSTAT_PLOT_PEAKS": 2,         # prep: corner plots for the top boxes
-}
+FSTAT_KNOB_DEFAULTS = {name: entry.default for name, entry in REGISTER.items() if name.startswith("FSTAT_")}
 
 
 def fstat_knob(name: str, cast=float):
-    """Resolve an ``FSTAT_*`` env knob against :data:`FSTAT_KNOB_DEFAULTS`.
+    """The value of an ``FSTAT_*`` env knob.
 
-    A non-empty (after ``strip``) environment value wins; otherwise the table
-    default is used. Read at every call (no caching), so a knob change takes
+    A non-empty (after ``strip``) environment value wins; otherwise the default
+    of the register is used. Read at every call (no caching), so a knob change takes
     effect at the next fit. Used throughout this module and
     :mod:`lisatools.sampling.fstat_gridfit` (batch size, peak cap, box half
     width, floor and comb weights, ...).
 
     Args:
-        name: Knob name; must be a key of :data:`FSTAT_KNOB_DEFAULTS`.
+        name: Knob name, as in the register.
         cast (callable, optional): Converter applied to the raw string or the
             default (``float``, ``int``, ``str``). Default ``float``.
 
@@ -251,10 +226,10 @@ def fstat_knob(name: str, cast=float):
         >>> from lisatools.sampling.fstat_proposal import fstat_knob
         >>> batch = fstat_knob("FSTAT_BATCH", int)
     """
-    raw = os.environ.get(name, "").strip()
+    raw = read_env(name, "").strip()
     if raw:
         return cast(raw)
-    return cast(FSTAT_KNOB_DEFAULTS[name])
+    return cast(default_of(name))
 
 
 #: Live, in-code override of the peak-selection floor, in F units.
@@ -371,7 +346,7 @@ def stacked_keep_nodes() -> bool:
     Returns:
         bool: Whether a ``keep_nodes=None`` container retains its node grids.
     """
-    env = os.environ.get("GB_FSTAT_KEEP_NODES", "").strip()
+    env = read_env("GB_FSTAT_KEEP_NODES", "").strip()
     if env in ("0", "1"):
         return env == "1"
     return bool(_STACKED_KEEP_NODES)
@@ -431,7 +406,7 @@ def fstat_peak_min_F() -> float:
     Precedence: the in-code override (:func:`set_peak_min_F_override`, the
     v9 per-stage profile) > explicit ``FSTAT_PEAK_MIN_SNR`` > explicit
     ``FSTAT_PEAK_MIN_F`` > the default SNR
-    (``FSTAT_KNOB_DEFAULTS['FSTAT_PEAK_MIN_SNR']`` = 8, i.e. F = 32).
+    (8, i.e. F = 32).
 
     The override wins over the environment deliberately: the env value is
     the RUN's floor, set once in the submit script, while the override is
@@ -448,13 +423,13 @@ def fstat_peak_min_F() -> float:
     """
     if _PEAK_MIN_F_OVERRIDE is not None:
         return float(_PEAK_MIN_F_OVERRIDE)
-    snr = os.environ.get("FSTAT_PEAK_MIN_SNR", "").strip()
+    snr = read_env("FSTAT_PEAK_MIN_SNR", "").strip()
     if snr:
         return 0.5 * float(snr) ** 2
-    f = os.environ.get("FSTAT_PEAK_MIN_F", "").strip()
+    f = read_env("FSTAT_PEAK_MIN_F", "").strip()
     if f:
         return float(f)
-    return 0.5 * float(FSTAT_KNOB_DEFAULTS["FSTAT_PEAK_MIN_SNR"]) ** 2
+    return 0.5 * float(default_of("FSTAT_PEAK_MIN_SNR")) ** 2
 
 
 def fstat_peak_min_F_stages() -> tuple:
@@ -490,11 +465,11 @@ def fstat_peak_min_F_stages() -> tuple:
     Raises:
         ValueError: The fine floor is above the coarse floor.
     """
-    coarse_env = os.environ.get("FSTAT_PEAK_MIN_SNR_COARSE", "").strip()
+    coarse_env = read_env("FSTAT_PEAK_MIN_SNR_COARSE", "").strip()
     coarse = (0.5 * float(coarse_env) ** 2 if coarse_env
               else fstat_peak_min_F())
-    fine_env = os.environ.get("FSTAT_PEAK_MIN_SNR_FINE", "").strip()
-    fine = 0.5 * float(fine_env if fine_env else 6.25) ** 2
+    fine_env = read_env("FSTAT_PEAK_MIN_SNR_FINE", "").strip()
+    fine = 0.5 * float(fine_env if fine_env else default_of("FSTAT_PEAK_MIN_SNR_FINE")) ** 2
     if fine > coarse:
         raise ValueError(
             f"FSTAT_PEAK_MIN_SNR_FINE resolves to F={fine:.3f} which is "
@@ -621,10 +596,10 @@ def fstat_n_f0(box_width_mHz: float, Tobs_s: float) -> int:
         int: ``clip(round(box_width_mHz / (1e3 / Tobs_s)) + 1, 12, 96)`` under
         AUTO, else the explicit knob value.
     """
-    raw = os.environ.get("FSTAT_N_F0", "").strip()
+    raw = read_env("FSTAT_N_F0", "").strip()
     if raw:
         return int(raw)
-    per = os.environ.get("FSTAT_N_PER_AXIS", "").strip()
+    per = read_env("FSTAT_N_PER_AXIS", "").strip()
     if per:
         return int(per)
     cells = round(float(box_width_mHz) / (1e3 / float(Tobs_s)))
@@ -668,7 +643,7 @@ def fdot_axis_on() -> bool:
         bool: ``True`` unless ``FSTAT_FDOT_AXIS`` (stripped) is something other
         than ``"1"``.
     """
-    return os.environ.get("FSTAT_FDOT_AXIS", "1").strip() == "1"
+    return read_env("FSTAT_FDOT_AXIS").strip() == "1"
 
 
 def fstat_n_mc(f0_mHz: float, mc_lo: float, mc_hi: float,
@@ -707,10 +682,10 @@ def fstat_n_mc(f0_mHz: float, mc_lo: float, mc_hi: float,
     Returns:
         int: Mc node count.
     """
-    raw = os.environ.get("FSTAT_N_MC", "").strip()
+    raw = read_env("FSTAT_N_MC", "").strip()
     if raw:
         return int(raw)
-    per = os.environ.get("FSTAT_N_PER_AXIS", "").strip()
+    per = read_env("FSTAT_N_PER_AXIS", "").strip()
     if per:
         return int(per)
     eta = fstat_knob("FSTAT_MC_ETA", float)
@@ -721,13 +696,11 @@ def fstat_n_mc(f0_mHz: float, mc_lo: float, mc_hi: float,
 
 
 def fstat_n_axis(name: str) -> int:
-    """Node count for the Mc / alpha / sin_delta axes.
+    """Node count for the alpha / sin_delta axes.
 
-    Precedence: explicit ``FSTAT_N_MC``/``_ALPHA``/``_SINDELTA`` > explicit
-    ``FSTAT_N_PER_AXIS`` > the anisotropic defaults (3 / 8 / 8).
-    (For the Mc axis prefer :func:`fstat_n_mc`, which is AUTO by default;
-    this fixed-default path remains for alpha / sin_delta and legacy
-    callers.)
+    Precedence: explicit ``FSTAT_N_ALPHA``/``_SINDELTA`` > explicit
+    ``FSTAT_N_PER_AXIS`` > the defaults (8 / 8). The Mc axis has
+    :func:`fstat_n_mc`, which chooses the number itself.
 
     For the SKY axes in stage B this is now an OVERRIDE, not the grid: if
     any of the three env vars above is set, ``run_stacked_stage_b`` takes it
@@ -737,19 +710,18 @@ def fstat_n_axis(name: str) -> int:
     launchers set none of them (adaptive stage-B sky, ``FSTAT_STAGEB_SKY_ADAPT=1``).
 
     Args:
-        name: ``"FSTAT_N_MC"``, ``"FSTAT_N_ALPHA"`` or ``"FSTAT_N_SINDELTA"``
-            (any key of :data:`FSTAT_KNOB_DEFAULTS` works).
+        name: ``"FSTAT_N_ALPHA"`` or ``"FSTAT_N_SINDELTA"``.
 
     Returns:
         int: The node count.
     """
-    raw = os.environ.get(name, "").strip()
+    raw = read_env(name, "").strip()
     if raw:
         return int(raw)
-    per = os.environ.get("FSTAT_N_PER_AXIS", "").strip()
+    per = read_env("FSTAT_N_PER_AXIS", "").strip()
     if per:
         return int(per)
-    return int(FSTAT_KNOB_DEFAULTS[name])
+    return int(default_of(name))
 
 
 def _host(x):

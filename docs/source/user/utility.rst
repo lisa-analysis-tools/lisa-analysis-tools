@@ -46,6 +46,12 @@ Stage timing (``lisatools.utils.stagetimer``)
 .. automodule:: lisatools.utils.stagetimer
     :members: stage, set_mode, get_mode, mode_from_environment, report, summary, reset, add, set_devices, wait, report_on_sigterm, StageTimer
 
+Environment variables (``lisatools.utils.env_register``)
+--------------------------------------------------------
+
+.. automodule:: lisatools.utils.env_register
+    :members: Variable, read_env, default_of, kind_of, unknown_variables
+
 Optional packages (``lisatools.utils.optional``)
 -------------------------------------------------
 

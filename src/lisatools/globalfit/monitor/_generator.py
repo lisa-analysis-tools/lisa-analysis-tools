@@ -164,6 +164,8 @@ CYAN, AMBER, GREEN, RED, VIOLET = "#4FD8EB", "#F5A623", "#58C48A", "#E5484D", "#
 # figures: far slower, and a hard failure on any box without a TeX
 # distribution -- which is most cluster nodes and every fresh container.
 # Set GF_MONITOR_USETEX=1 to opt back in (real LaTeX must be installed).
+# Read without lisatools.utils.env_register: nothing of the package may be
+# imported before the rcParams below (see discover_run_logs).
 _USETEX = os.environ.get("GF_MONITOR_USETEX", "0") not in ("0", "", "false", "no")
 plt.rcParams.update({
     "figure.facecolor": PANEL, "axes.facecolor": PANEL, "savefig.facecolor": PANEL,
@@ -174,6 +176,8 @@ plt.rcParams.update({
     "legend.frameon": False, "figure.dpi": 110,
     "text.usetex": _USETEX,
 })
+
+from lisatools.utils.env_register import read_env  # noqa: E402
 
 # ---- one colour per cold walker (user request 2026-10-12) ------------------
 # "Adjust the logL and leaf plots over iteration from min-max-mean to all 4
@@ -253,7 +257,7 @@ IMGS, MISSING = {}, []
 # (F2) and the cross-arm table, which run on every stored row where a
 # waveform per pair is not affordable. GF_MONITOR_MATCH_STATS=0 restores
 # the match-free page.
-SHOW_MATCH_STATS = os.environ.get("GF_MONITOR_MATCH_STATS", "1") != "0"
+SHOW_MATCH_STATS = read_env("GF_MONITOR_MATCH_STATS") != "0"
 if not SHOW_MATCH_STATS:
     # SAY SO (2026-09-26). The gate removes NINE panels and the whole
     # Parameter Recovery section, and it used to do it in total silence --
@@ -276,7 +280,7 @@ if not SHOW_MATCH_STATS:
 # marker classes -- the F2/F3/F6 panels intentionally still key off the 2-df
 # proxy so per-iteration progress does not require re-running waveforms per
 # stored row.
-MATCH_MM_THRESH = float(os.environ.get("GF_MONITOR_MATCH_MM", "0.8"))
+MATCH_MM_THRESH = float(read_env("GF_MONITOR_MATCH_MM"))
 
 
 # ---- THE ONE MOJITO PATH ---------------------------------------------------
@@ -319,7 +323,7 @@ def _resolve_mojito_info_path():
     a wrong path here costs whole panels, and a page that quietly drops
     them looks exactly like a page whose run produced nothing.
     """
-    v = os.environ.get("MOJITO_INFO_PATH")
+    v = read_env("MOJITO_INFO_PATH")
     if not v:
         return None
     v = os.path.expanduser(v)
@@ -1181,7 +1185,7 @@ SOMS_INJ, SA_INJ = psd_truth_levels(
     # it returns the round injection and says nothing -- so the page has to
     # say it instead, or "analytic fallback" is invisible on the page and
     # only appears in whatever scrollback the operator happens to keep.
-    mojito_data_path=MOJITO_INFO_PATH or os.environ.get("MOJITO_DATA_PATH")
+    mojito_data_path=MOJITO_INFO_PATH or read_env("MOJITO_DATA_PATH", None)
 )
 from lisatools.globalfit.monitor.build_truth import (  # noqa: E402
     _l1_usable, brick_loss_note)
@@ -1202,17 +1206,17 @@ def unusable_brick_note(fp, what):
             "truncated or corrupt on disk; re-fetch it.")
 
 
-if MOJITO_INFO_PATH or os.environ.get("MOJITO_DATA_PATH"):
+if MOJITO_INFO_PATH or read_env("MOJITO_DATA_PATH", None):
     try:
         from lisatools.globalfit.stock.erebor.noise import resolve_noise_file
         _nb = unusable_brick_note(
-            resolve_noise_file(MOJITO_INFO_PATH or os.environ.get("MOJITO_DATA_PATH")),
+            resolve_noise_file(MOJITO_INFO_PATH or read_env("MOJITO_DATA_PATH", None)),
             "noise truth lines")
-        if _nb and not os.environ.get("PSD_TRUTH"):
+        if _nb and not read_env("PSD_TRUTH"):
             MISSING.append(_nb + f" Drawn instead: Soms_d {SOMS_INJ:.4g}, Sa_a {SA_INJ:.4g}.")
     except Exception:                                # noqa: BLE001 - a note, never the page
         pass
-if not (MOJITO_INFO_PATH or os.environ.get("MOJITO_DATA_PATH")):
+if not (MOJITO_INFO_PATH or read_env("MOJITO_DATA_PATH", None)):
     MISSING.append(
         "no MOJITO_INFO_PATH: the Soms_d / Sa_a truth lines are the analytic "
         f"injection ({SOMS_INJ:.4g}, {SA_INJ:.4g}), not a fit to the brick. "
@@ -3110,9 +3114,9 @@ def gb_gate_valve_settings(log_text, environ):
             ci = float(m.group(1))
     tol_log, ci_log = tol is not None, ci is not None
     if tol is None:
-        tol = float(environ.get("GB_SEARCH_BAND_SHUTOFF_LL_TOL", "4.0"))
+        tol = float(read_env("GB_SEARCH_BAND_SHUTOFF_LL_TOL", "4.0", env=environ))
     if ci is None:
-        ci = float(environ.get("GB_SEARCH_BAND_SHUTOFF_CONV_ITER", "3"))
+        ci = float(read_env("GB_SEARCH_BAND_SHUTOFF_CONV_ITER", env=environ))
     return tol, ci, tol_log, ci_log
 
 
@@ -3619,7 +3623,7 @@ def _resolve_mojito_cat_dir():
     # function's contract, so nothing below can improve on it.
     if MOJITO_INFO_PATH:
         return MOJITO_INFO_PATH
-    v = os.environ.get("MOJITO_CAT")
+    v = read_env("MOJITO_CAT")
     if v:
         v = os.path.expanduser(v)
         # A file argument (typically .../catalogues/wdwd_cat_*.hdf5) implies
@@ -3628,7 +3632,7 @@ def _resolve_mojito_cat_dir():
             return os.path.dirname(os.path.dirname(v))
         if os.path.isdir(v):
             return v
-    v = os.environ.get("MOJITO_CACHE_DIR")
+    v = read_env("MOJITO_CACHE_DIR")
     if v:
         v = os.path.expanduser(v)
         # build_truth.py's convention nests the bricks under

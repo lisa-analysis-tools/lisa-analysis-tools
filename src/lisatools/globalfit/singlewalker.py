@@ -64,8 +64,7 @@ class SingleWalkerSettings(BlankGeneralSettings):
     make_diagnostic_plots: bool = False
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_single_walker/"))
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "single_walker_fit"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "single_walker_fit"))
 
 
 class SingleWalkerTestGlobalFit(BlankGlobalFit):

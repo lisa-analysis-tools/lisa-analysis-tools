@@ -202,19 +202,15 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 768
     nt: typing.Optional[int] = 1024
-    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 3e-4, float))
-    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 3e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
-    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
+    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS"))
     # engine ntemps inherited from EreborGeneralSettings: retired to 1
     # (branches temper internally; see the per-branch <BRANCH>_NTEMPS knobs)
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "noise_smoke_test")
-    )
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "noise_smoke_test"))
     source_types: typing.Tuple[str, ...] = ()  # no external source loading
     # The NOISE is the signal here, so keep the ``-logdet_factor * sum log det C``
     # term in the likelihood (source-only variants set this True to drop it).
@@ -238,9 +234,7 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     # cannot carry the pair across a barrier together). Costs a wider
     # proposal to tune and requires PSD_NTEMPS == GALFOR_NTEMPS -- both
     # default to 12; ``build_noise_moves`` raises if they disagree.
-    joint_noise_move: bool = dataclasses.field(
-        default_factory=env_default("JOINT_NOISE_MOVE", False, bool)
-    )
+    joint_noise_move: bool = dataclasses.field(default_factory=env_default("JOINT_NOISE_MOVE"))
 
     # CPU threads for the per-walker sensitivity builds inside the noise move
     # (PSDMove.build_threads; knob ``PSD_BUILD_THREADS``). 1 = the historical
@@ -250,27 +244,19 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     # the stock 59x1024 active grid): the arrays are small, so Python
     # orchestration sets the floor. Ignored by the GPU path, which spreads
     # over devices instead.
-    psd_build_threads: int = dataclasses.field(
-        default_factory=env_default("PSD_BUILD_THREADS", 1, int)
-    )
+    psd_build_threads: int = dataclasses.field(default_factory=env_default("PSD_BUILD_THREADS"))
 
     # --- unequal-arm instrument noise (env UNEQUAL_ARM), as in all_sources ---
-    unequal_arm: bool = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM", True, bool)
-    )
+    unequal_arm: bool = dataclasses.field(default_factory=env_default("UNEQUAL_ARM"))
     # Decimation of the tabulated per-link delays (brick tabulates one sample
     # per 2.5 s; the delays vary on month timescales).
-    unequal_arm_stride: int = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM_STRIDE", 200, int)
-    )
+    unequal_arm_stride: int = dataclasses.field(default_factory=env_default("UNEQUAL_ARM_STRIDE"))
     # WDM PSD evaluation method for the whole sensitivity backend: None ->
     # the backend default ("fold", exact); "layer_constant";
     # "layer_calibrated" (recommended with unequal_arm: one exact fold
     # calibrates the ~200x cheaper layer-center evaluation; see
     # sensitivity.py for its validity self-check).
-    wdm_psd_method: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("WDM_PSD_METHOD", None, str)
-    )
+    wdm_psd_method: typing.Optional[str] = dataclasses.field(default_factory=env_default("WDM_PSD_METHOD", None))
 
     # coarse_Q / coarse_use_ws / coarse_fiducial (+ the coarse_gpu_* knobs)
     # are inherited from EreborGeneralSettings (lifted 2026-08-28 so
@@ -281,10 +267,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     # "mojito" (default): the real NOISE brick; "synthetic": the Cholesky
     # draw from the injected covariance. Auto-falls back to synthetic when
     # the brick / mojito folder is missing.
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "mojito", str)
-    )
-    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED", 0, int))
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE"))
+    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED"))
     t_start: float = 0.0
 
     # Injections consumed by the synthetic processor + sensitivity backend.
@@ -303,7 +287,7 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     # self-consistent (injection AND model both stationary). Set a path (or env
     # GALFOR_MODULATION_PATH) to opt into a tabulated GalForTimeModulation.
     galfor_modulation_path: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("GALFOR_MODULATION_PATH", None, str)
+        default_factory=env_default("GALFOR_MODULATION_PATH", None)
     )
 
     # Modulation table epoch (mirrors all_sources): None/"" => 0.0 (table
@@ -314,7 +298,7 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     # GALFOR_MODULATION_T0=data must anchor it, or the table's absolute span
     # mismatches the data's [0, Tobs] frame (a build-time ValueError).
     galfor_modulation_t0: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("GALFOR_MODULATION_T0", None, str)
+        default_factory=env_default("GALFOR_MODULATION_T0")
     )
 
 

@@ -45,6 +45,7 @@ from gpubackendtools.stagetimer import (
     summary,
     wait,
 )
+from lisatools.utils.env_register import read_env
 
 __all__ = [
     "MODES",
@@ -76,26 +77,26 @@ def mode_from_environment() -> str:
     Raises:
         ValueError: ``GF_STAGE_TIMING`` has another value than the three.
     """
-    mode = os.environ.get("GF_STAGE_TIMING", "").strip().lower()
+    mode = read_env("GF_STAGE_TIMING", "").strip().lower()
     if mode:
         if mode not in MODES:
             raise ValueError(f"GF_STAGE_TIMING is one of {', '.join(MODES)}, not {mode!r}")
         return mode
 
     no = ("", "0", "off", "false")
-    moves = os.environ.get("GF_MOVE_TIMING", "0") == "1"
+    moves = read_env("GF_MOVE_TIMING") == "1"
     earlier = {
         "GF_MOVE_TIMING": "on" if moves else None,
         "GF_MOVE_TIMING_SYNC": (
-            "exact" if moves and os.environ.get("GF_MOVE_TIMING_SYNC", "0") == "1" else None
+            "exact" if moves and read_env("GF_MOVE_TIMING_SYNC") == "1" else None
         ),
         "GB_PROP_TIMING_SYNC": (
             "exact"
-            if os.environ.get("GB_PROP_TIMING_SYNC", "0").strip().lower() not in no
+            if read_env("GB_PROP_TIMING_SYNC").strip().lower() not in no
             else None
         ),
         "MBHTDIONFLY_TIMING": (
-            "exact" if os.environ.get("MBHTDIONFLY_TIMING", "0").strip() not in no else None
+            "exact" if read_env("MBHTDIONFLY_TIMING").strip() not in no else None
         ),
     }
     earlier = {name: mode for name, mode in earlier.items() if mode is not None}

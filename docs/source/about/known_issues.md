@@ -18,6 +18,10 @@ checked is on the [TODO page](todos.md) instead.
 
 - **A function move reaches only some walkers under MPI.** It runs on the head rank and
   sees the head's walkers. See [Ranks and GPUs in a proposal](../howto/ranks_and_gpus.md).
+- **A run that was stopped and goes on is not the same chain** as one that was never stopped. Some moves make
+  their table of step sizes again at the start, and the temperatures of black holes and EMRIs adapt as fast as in
+  a new run. So two such runs cannot be compared number by number. Parameters, residuals and log-likelihoods are
+  the stored ones.
 - **Only the estimation stages give samples of the posterior.** The search stages climb, and some of
   their moves do not keep detailed balance. Do not use their rows for results.
 - **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU

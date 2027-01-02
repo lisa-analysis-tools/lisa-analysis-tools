@@ -68,6 +68,7 @@ import os
 import sys
 
 import numpy as np
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -274,8 +275,7 @@ def psd_plausibility(psd) -> list:
     """
     from ..stock.erebor.noise import psd_truth_levels
 
-    nominal = psd_truth_levels(
-        mojito_data_path=os.environ.get("MOJITO_DATA_PATH"))
+    nominal = psd_truth_levels(mojito_data_path=read_env("MOJITO_DATA_PATH", None))
     lo, hi = _PSD_PLAUSIBLE
     out = []
     for name, val, nom in zip(("Soms_d", "Sa_a"), psd, nominal):

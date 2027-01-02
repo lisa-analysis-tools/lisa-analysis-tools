@@ -11,6 +11,8 @@ import os
 import tempfile
 import unittest
 
+from lisatools.utils import env_register
+from tests.reference import env_reads
 from tests.reference import resolved_config as rc
 
 
@@ -33,7 +35,7 @@ class _Compare(unittest.TestCase):
 
 class KnobDefaultsTest(_Compare):
     def test_every_environment_default_is_unchanged(self):
-        self.compare("knobs", rc.scan_knobs())
+        self.compare("knobs", env_reads.scan(register=env_register))
 
 
 @unittest.skipUnless(_installed(), f"needs {', '.join(_NEEDS)}")

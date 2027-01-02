@@ -36,6 +36,7 @@
    howto/read_a_store
    howto/add_a_source
    howto/three_ways_in
+   howto/check_your_plugin
    howto/one_walker
    howto/use_an_enchilada_block
    howto/ranks_and_gpus
@@ -71,8 +72,10 @@
    :caption: Reference: global fit
 
    user/globalfitstock
+   user/environment_variables
    user/globalfit
    user/globalfitmoves
+   user/plugins
    user/globalfit_internals
    user/globalfitwarmstart
    user/globalfitmonitor

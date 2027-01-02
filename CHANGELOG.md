@@ -57,6 +57,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   samples it. (#115)
 - `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
   source. (#115)
+- A written contract for sources and samplers of your own, `lisatools.globalfit.api`, and functions that
+  check them on a laptop: `check_signal_gen`, `check_branch` and `check_move` in `lisatools.testing`. They
+  say in words what is wrong, for example a residual that does not match the parameters, a sampler that
+  does not give back the prior, or one that cannot be restarted.
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
@@ -81,6 +85,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `Majoburo`)
 - `lisatools_globalfit --run 9mo --print-recipe` shows the stages of a long run without data, and
   `--describe` every setting. The recipe is now `lisatools.globalfit.staged`. (#139)
+- A page with every environment variable, its default and what it does. The list is
+  `lisatools.utils.env_register`. A misspelt variable gives a warning that names the nearest ones, when the first fit
+  is made. (#170)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 

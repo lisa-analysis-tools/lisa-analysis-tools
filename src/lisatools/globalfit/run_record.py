@@ -45,6 +45,7 @@ from .store_record import (
     share_record,
     write_record,
 )
+from ..utils.env_register import our_names, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -592,27 +593,19 @@ def _checkout(module):
         return "", ""
 
 
-@functools.lru_cache(maxsize=1)
-def _names_in_code() -> frozenset:
-    """Every text in capitals in the code of lisatools: among them the variables that it reads."""
-    pattern, names = re.compile(r"""["']([A-Z][A-Z0-9_]{2,})["']"""), set()
-    for file in pathlib.Path(__file__).resolve().parents[1].rglob("*.py"):
-        names.update(pattern.findall(file.read_text(errors="ignore")))
-    return frozenset(names)
-
-
 def environment(branches=()) -> str:
     """The variables that a fit reads, as lines ``NAME=value``.
 
-    These are the names that occur in the code of lisatools, those that begin with the name of a
+    These are the names that lisatools reads (:mod:`lisatools.utils.env_register`), those that begin with the name of a
     branch (also when they are misspelled and nothing reads them), and a few that steer the
     libraries. The rest of the environment is private and is left out, and so is every name with a
     word such as ``TOKEN`` in it.
     """
+    names = our_names() - {"TMPDIR"}
     prefixes = (*(f"{str(name).upper()}_" for name in branches), "GF_", *_OTHER_VARIABLES)
     return "\n".join(
         f"{name}={value}".replace("\n", "\\n") for name, value in sorted(os.environ.items())
-        if (name in _names_in_code() - {"TMPDIR"} or name.startswith(prefixes))
+        if (name in names or name.startswith(prefixes))
         and not _SECRET & set(name.split("_")))
 
 
@@ -647,7 +640,7 @@ def _gpu_names(gpus):
 def _warm_start_path(run):
     """The file with the fit of an earlier run that new ``gb`` sources are drawn from, or ``None``."""
     info = run.source_info.get("gb")
-    path = getattr(info, "warm_start_components", "") or os.environ.get("GB_WARM_START_COMPONENTS")
+    path = getattr(info, "warm_start_components", "") or read_env("GB_WARM_START_COMPONENTS", None)
     return str(path).strip() if info is not None and path else None
 
 
@@ -662,7 +655,7 @@ def write_warm_start(backend, run):
         return
     with np.load(path, allow_pickle=False) as file:
         content = {name: file[name] for name in file.files}
-    source = os.environ.get("GB_WARM_START_SOURCE_STORE", "").strip()
+    source = read_env("GB_WARM_START_SOURCE_STORE").strip()
     if os.path.isfile(f"{path}.source"):
         source = pathlib.Path(f"{path}.source").read_text().strip()
     with backend.open("a") as file:

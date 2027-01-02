@@ -108,6 +108,7 @@ import time
 from typing import Callable, Optional, Sequence
 
 import numpy as np
+from lisatools.utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -440,7 +441,7 @@ def ckpt_clear(parts_dir: Optional[str], prefix: str) -> None:
 
 def ckpt_secs() -> float:
     """Checkpoint cadence in seconds: ``FSTAT_CKPT_SECS`` (default 300; unset in the launchers)."""
-    return float(os.environ.get("FSTAT_CKPT_SECS", "300"))
+    return float(read_env("FSTAT_CKPT_SECS"))
 
 
 # --------------------------------------------------------------------------
@@ -560,7 +561,7 @@ def build_sighet_call_fstat(sighet_comp, wdm_holder, *, xp, Tobs: float,
             "build_sighet_call_fstat needs a sig-het comp constructed with "
             "v4_knots > 0 (the fixed-knot scorer).")
     margin = sighet_fstat_ref_margin_hz(n_knots, Tobs)
-    env_sp = os.environ.get("FSTAT_SIGHET_REF_SPACING_HZ", "").strip()
+    env_sp = read_env("FSTAT_SIGHET_REF_SPACING_HZ", "").strip()
     if spacing_hz is None:
         spacing_hz = float(env_sp) if env_sp else margin
     spacing_hz = float(spacing_hz)
@@ -571,7 +572,7 @@ def build_sighet_call_fstat(sighet_comp, wdm_holder, *, xp, Tobs: float,
             f"measured sig-het envelope {margin:.3e} Hz (K={n_knots}, "
             f"Tobs={Tobs:.3e}); the scorer is non-monotonic past it.")
     if ref_block is None:
-        ref_block = int(os.environ.get("FSTAT_SIGHET_REF_BLOCK", "512"))
+        ref_block = int(read_env("FSTAT_SIGHET_REF_BLOCK"))
     ref_block = max(1, int(ref_block))
 
     f0_lo = float(f0_lims_hz[0])
@@ -1111,8 +1112,7 @@ def sky_nodes_required(f0_mHz, Tobs, *, vc=None, nmin=1, nmax=0):
         ``int`` for scalar input).
     """
     if vc is None:
-        vc = float(os.environ.get("FSTAT_SKY_VC",
-                                  os.environ.get("FSTAT_COMB_SKY_VC", "1e-4")))
+        vc = float(read_env("FSTAT_SKY_VC", read_env("FSTAT_COMB_SKY_VC")))
     f = np.asarray(f0_mHz, dtype=float)
     req = np.ceil((f * 1e-3 * float(Tobs) * float(vc)) ** 2)
     lvl = (2.0 ** np.ceil(np.log2(np.clip(req, 1.0, None))))
@@ -1637,19 +1637,18 @@ def run_comb_scan(call_fstat: Callable, *, xp, Tobs: float, band_edges_hz,
     """
     f0_lo = float(f0_lims_hz[0]) * 1e3
     f0_hi = float(f0_lims_hz[-1]) * 1e3
-    spacing = float(os.environ.get("FSTAT_F0_SPACING_MHZ", 0.5 / Tobs * 1e3))
+    spacing = float(read_env("FSTAT_F0_SPACING_MHZ", 0.5 / Tobs * 1e3))
     f0_nodes = np.arange(f0_lo, f0_hi + 0.5 * spacing, spacing)
     mc_lims = list(mc_lims or [0.001, 1.0])
-    mc_fix = float(os.environ.get(
-        "FSTAT_COMB_MC", 0.5 * (float(mc_lims[0]) + float(mc_lims[-1]))))
+    mc_fix = float(read_env("FSTAT_COMB_MC", 0.5 * (float(mc_lims[0]) + float(mc_lims[-1]))))
     n_nodes = len(f0_nodes)
 
     # Per-node sky count. FIXED if FSTAT_COMB_NSKY is set (back-compat);
     # otherwise ADAPTIVE via :func:`sky_nodes_required`, the law stage B now
     # shares (see that docstring for why it goes as (f0*Tobs*v/c)^2).
-    nsky_min = int(os.environ.get("FSTAT_COMB_NSKY_MIN", "16"))
-    nsky_max = int(os.environ.get("FSTAT_COMB_NSKY_MAX", "512"))
-    _fixed = os.environ.get("FSTAT_COMB_NSKY", "").strip()
+    nsky_min = int(read_env("FSTAT_COMB_NSKY_MIN"))
+    nsky_max = int(read_env("FSTAT_COMB_NSKY_MAX"))
+    _fixed = read_env("FSTAT_COMB_NSKY", "").strip()
     if _fixed:
         nsky_per_node = np.full(n_nodes, int(_fixed), dtype=int)
     else:
@@ -2725,7 +2724,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
     n_f0 = fstat_n_f0(2.0 * half_f0, float(Tobs))
     n_alpha = fstat_n_axis("FSTAT_N_ALPHA")
     n_sd = fstat_n_axis("FSTAT_N_SINDELTA")
-    n_fit_env = os.environ.get("FSTAT_PEAKS_TO_FIT", "").strip()
+    n_fit_env = read_env("FSTAT_PEAKS_TO_FIT", "").strip()
     if n_fit_env:
         peaks = peaks[: int(n_fit_env)]
         logger.info("[stageB] FSTAT_PEAKS_TO_FIT caps the fit to the top %d "
@@ -2788,7 +2787,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
     # 20.38 71->53 -- FEWER nodes over 10x the range, because the aligned
     # coherence width is 13.4x coarser.
     _fdot_axis = fdot_axis_on()
-    _rm_env = os.environ.get("FSTAT_FDOT_RATIO_MAX", "").strip()
+    _rm_env = read_env("FSTAT_FDOT_RATIO_MAX", "").strip()
     _ratio_max = (float(_rm_env) if _rm_env
                   else (None if ratio_max is None else float(ratio_max)))
     _c_t = 0.5 * float(Tobs)
@@ -2809,7 +2808,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             fstat_n_mc(float(f0), mc_range[0], mc_range[1], float(Tobs))
             for f0 in peaks[:, 0]
         ])
-    if os.environ.get("FSTAT_MC_GROUPING", "1") == "1":
+    if read_env("FSTAT_MC_GROUPING") == "1":
         levels = mc_ladder_levels(n_req)
     else:
         levels = np.full(K, int(n_req.max()))
@@ -2831,13 +2830,13 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
     # of data a peak at 15 mHz asks for 4096 points, and the grids of all peaks
     # together did not fit on a GPU. 512 does not touch a peak in three months
     # of data, and none below 7 mHz in a year. 0 = uncapped.
-    _sky_adapt = os.environ.get("FSTAT_STAGEB_SKY_ADAPT", "1") == "1"
-    _sky_pinned = bool(os.environ.get("FSTAT_N_ALPHA", "").strip()
-                       or os.environ.get("FSTAT_N_SINDELTA", "").strip()
-                       or os.environ.get("FSTAT_N_PER_AXIS", "").strip())
+    _sky_adapt = read_env("FSTAT_STAGEB_SKY_ADAPT") == "1"
+    _sky_pinned = bool(read_env("FSTAT_N_ALPHA", "").strip()
+                       or read_env("FSTAT_N_SINDELTA", "").strip()
+                       or read_env("FSTAT_N_PER_AXIS", "").strip())
     if _sky_adapt and not _sky_pinned:
-        _nsky_min = int(os.environ.get("FSTAT_STAGEB_NSKY_MIN", "64"))
-        _nsky_max = int(os.environ.get("FSTAT_STAGEB_NSKY_MAX", "512"))
+        _nsky_min = int(read_env("FSTAT_STAGEB_NSKY_MIN"))
+        _nsky_max = int(read_env("FSTAT_STAGEB_NSKY_MAX"))
         sky_lv = sky_nodes_required(peaks[:, 0], float(Tobs),
                                     nmin=_nsky_min, nmax=_nsky_max)
         sky_lv = np.maximum.accumulate(sky_lv)  # monotone => contiguous groups
@@ -2864,7 +2863,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
     # takes its sky down one power of two at a time, loudly. Without this,
     # uncapped adaptive sky asks for a single 27 GB allocation on the
     # 15-20 mHz group, where n_Mc is already 96.
-    _grp_max_gb = float(os.environ.get("FSTAT_STAGEB_GROUP_MAX_GB", "8.0"))
+    _grp_max_gb = float(read_env("FSTAT_STAGEB_GROUP_MAX_GB"))
     alpha_ax_g, sd_ax_g = [], []
     for gi in range(n_groups):
         a, b = int(g_edges[gi]), int(g_edges[gi + 1])
@@ -2912,7 +2911,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             "must prefer alpha_ax_g{gi}/sin_delta_ax_g{gi}.",
             [len(a_) * len(s_) for a_, s_ in zip(alpha_ax_g, sd_ax_g)])
     _parts = cache_path.replace(".npz", "_parts") if cache_path else None
-    mem_mb = os.environ.get("FSTAT_GRID_MEM_MB", "").strip()
+    mem_mb = read_env("FSTAT_GRID_MEM_MB", "").strip()
     mem_budget = float(mem_mb) if mem_mb else None
     # LIVE-path weighting. Use the SAME weighting the cache path applies,
     # so a run that fits in-process and one that reloads the epoch cache
@@ -2923,8 +2922,7 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
         band_edges=band_edges_hz,
         alpha=peak_weight_alpha_env(epoch),
         cells=peak_weight_cells_env(),
-        equal=(os.environ.get("FSTAT_PEAK_WEIGHTING", "fstat")
-               .strip().lower() == "equal"))
+        equal=(read_env("FSTAT_PEAK_WEIGHTING").strip().lower() == "equal"))
 
     grids_g, mc_ax_g, n_mc_g = [], [], []
     for gi in range(n_groups):
@@ -3429,7 +3427,7 @@ def run_fstat_grid_fit(call_fstat: Callable, *, xp, Tobs: float,
         d = np.load(stacked_cache, allow_pickle=False)
         logger.info("[fit] stage B already complete: %s", stacked_cache)
         _check_cached_peak_threshold(d, stacked_cache, comb_cache)
-        mem_mb = os.environ.get("FSTAT_GRID_MEM_MB", "").strip()
+        mem_mb = read_env("FSTAT_GRID_MEM_MB", "").strip()
         # Weight exactly as the other two paths do. This used to pass RAW
         # peak_F, i.e. alpha=1 with no cell equalisation -- and because the
         # caller forwards this object as ``stacked_live``, which
@@ -3446,8 +3444,7 @@ def run_fstat_grid_fit(call_fstat: Callable, *, xp, Tobs: float,
                 band_edges=d["band_edges"] if "band_edges" in d else None,
                 alpha=peak_weight_alpha_env(epoch),
                 cells=peak_weight_cells_env(),
-                equal=(os.environ.get("FSTAT_PEAK_WEIGHTING", "fstat")
-                       .strip().lower() == "equal")),
+                equal=(read_env("FSTAT_PEAK_WEIGHTING").strip().lower() == "equal")),
             mem_budget_mb=float(mem_mb) if mem_mb else None,
             use_cupy=(xp.__name__ != "numpy"),
         )
@@ -3821,9 +3818,9 @@ def peak_weight_cells_env():
     Returns:
         int: ``K >= 0`` (an unparsable value logs a warning and returns 1).
     """
-    raw = os.environ.get("FSTAT_PEAK_WEIGHT_CELLS", "").strip()
+    raw = read_env("FSTAT_PEAK_WEIGHT_CELLS", "").strip()
     if not raw:
-        return 1
+        return default_of("FSTAT_PEAK_WEIGHT_CELLS")
     try:
         return max(int(float(raw)), 0)
     except ValueError:
@@ -3873,14 +3870,13 @@ def peak_weight_alpha_env(epoch=None):
     Returns:
         float: The exponent ``alpha``.
     """
-    early = float(os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA", "0.5"))
+    early = float(read_env("FSTAT_PEAK_WEIGHT_ALPHA"))
     if epoch is None:
         return early
-    raw = os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA_LATE", "0.25").strip()
+    raw = read_env("FSTAT_PEAK_WEIGHT_ALPHA_LATE").strip()
     if not raw:
         return early
-    after = int(float(os.environ.get(
-        "FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH", "1")))
+    after = int(float(read_env("FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH")))
     return float(raw) if int(epoch) >= after else early
 
 
@@ -4069,7 +4065,7 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
         # is the default, so this is inert until someone sets it; alpha=0
         # is ``equal`` (F**0 == 1 for every box, including F == 0).
         # ``FSTAT_PEAK_WEIGHTING=equal`` still short-circuits, and wins.
-        weighting = os.environ.get("FSTAT_PEAK_WEIGHTING", "fstat").strip().lower()
+        weighting = read_env("FSTAT_PEAK_WEIGHTING").strip().lower()
         peak_F = np.clip(np.asarray(cache["peak_F"], dtype=float), 0.0, None)
         alpha = peak_weight_alpha_env(epoch)
         box_weights = peak_box_weights(
@@ -4092,7 +4088,7 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
                     "" if box_weights is None else
                     f"; weight max/median = "
                     f"{box_weights.max() / max(np.median(box_weights), 1e-300):.1f}x")
-        mem_mb = os.environ.get("FSTAT_GRID_MEM_MB", "").strip()
+        mem_mb = read_env("FSTAT_GRID_MEM_MB", "").strip()
         peak_component = stacked_from_cache(
             cache, weights=box_weights,
             mem_budget_mb=float(mem_mb) if mem_mb else None,
@@ -4353,7 +4349,7 @@ def enumerate_center_nodes(cache_dir: str, *, mc_lims=None,
                 # fdot is reachable with |r| <= M. mc_lims is the caller's
                 # prior box; without it fall back to the axis' own range.
                 _ml = list(mc_lims or [0.001, 1.0])
-                _rm = float(os.environ.get("FSTAT_FDOT_RATIO_MAX", "5.0"))
+                _rm = float(read_env("FSTAT_FDOT_RATIO_MAX", "5.0"))
                 floor = mc_floor_for_fdot(fd, f0 * 1e-3, _rm, float(_ml[0]))
                 # CLIP to the box: the floor is evaluated at the SHEARED f0
                 # (up to ~1 bin below the node's f_mid), so at group-edge
@@ -4376,8 +4372,7 @@ def enumerate_center_nodes(cache_dir: str, *, mc_lims=None,
         c = np.load(comb_cache, allow_pickle=False)
         f0c = np.asarray(c["f0_nodes_mHz"], dtype=float)
         mc_lims = list(mc_lims or [0.001, 1.0])
-        mc_fix = float(os.environ.get(
-            "FSTAT_COMB_MC", 0.5 * (float(mc_lims[0]) + float(mc_lims[-1]))))
+        mc_fix = float(read_env("FSTAT_COMB_MC", 0.5 * (float(mc_lims[0]) + float(mc_lims[-1]))))
         if "best_alpha" in c and "best_sin_delta" in c:
             alc = np.asarray(c["best_alpha"], dtype=float)
             sdc = np.asarray(c["best_sin_delta"], dtype=float)

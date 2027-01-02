@@ -16,8 +16,6 @@ anew for every stage.
 """
 from __future__ import annotations
 
-import os
-
 from lisatools.globalfit.recipe import Move, Recipe, Stage
 
 from .moves import FixedIterationStop, GatedNoiseSearch, JointMaxLogLSearch
@@ -46,6 +44,7 @@ from .settings import (
     source_search_position,
     source_search_rule,
 )
+from ...utils.env_register import read_env
 
 
 def build_fit():
@@ -53,7 +52,7 @@ def build_fit():
     seed_environment()
     from lisatools.globalfit.stock import erebor
 
-    nwalkers = int(os.environ.get("NWALKERS", "16"))
+    nwalkers = int(read_env("NWALKERS", "16"))
     gb_only = _env_flag("GB_ONLY")
     armed_sources = _source_ids_from_env()
     if gb_only and armed_sources:
@@ -92,7 +91,7 @@ def _free_the_grid(fit):
     # (Nf, Nt) from tobs_target + the wavelet-duration bounds -- the same
     # machinery that yields 1440x2160 at the 90-d default. Unset env ->
     # behavior unchanged.
-    if os.environ.get("TOBS_TARGET", "").strip():
+    if read_env("TOBS_TARGET", "").strip():
         fit.general.nf = None
         fit.general.nt = None
         print(
@@ -128,7 +127,7 @@ def _branches_to_remove(fit, gb_only):
     _removable = ("gb", "galfor", "vgb", "psd")
     remove_branches = tuple(
         b.strip().lower()
-        for b in os.environ.get("REMOVE_BRANCHES", "").split(",")
+        for b in read_env("REMOVE_BRANCHES").split(",")
         if b.strip()
     )
     for _b in remove_branches:
@@ -215,7 +214,7 @@ def _choose_the_data(fit, remove_branches, armed_sources):
         f",{cls}" for br, _env, cls in _SOURCE_BRANCH_ENVS
         if br in armed_sources
     )
-    src = os.environ.get("SOURCE_TYPES", _default_src)
+    src = read_env("SOURCE_TYPES", _default_src)
     fit.general.source_types = tuple(
         s.strip().upper() for s in src.split(",") if s.strip()
     )
@@ -276,8 +275,8 @@ def _fix_the_noise(fit):
     # two ends agree by construction. If a future run is launched with
     # PSD_LOG_SAMPLING=1 / GALFOR_LOG_SAMPLING=1, that extraction returns
     # LOG values and this wiring would silently under-weight the noise.
-    _psd_fixed = os.environ.get("PSD_FIXED_PARAMS", "").strip()
-    _gal_fixed = os.environ.get("GALFOR_FIXED_PARAMS", "").strip()
+    _psd_fixed = read_env("PSD_FIXED_PARAMS", "").strip()
+    _gal_fixed = read_env("GALFOR_FIXED_PARAMS", "").strip()
     if _psd_fixed or _gal_fixed:
         import numpy as np
 
@@ -361,7 +360,7 @@ def warm():
     # set, so the descriptor must be knob-conditional too). Fresh Move
     # descriptor per call (never share one instance across stages).
     return ([Move("rj_warm_search", branch="gb")]
-            if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
+            if read_env("GB_WARM_START_COMPONENTS").strip()
             else [])
 
 
@@ -373,7 +372,7 @@ def warm_pe():
     # position the search twin takes vs rj_fstat_search. Same knob
     # arms both twins; fresh Move descriptor per call.
     return ([Move("rj_warm_pe", branch="gb")]
-            if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
+            if read_env("GB_WARM_START_COMPONENTS").strip()
             else [])
 
 
@@ -389,8 +388,7 @@ def replace():
     # auto-insertion, which would add it anyway) keeps the composed
     # stage printout truthful. Fresh Move descriptor per call.
     return ([Move("rj_replace", branch="gb")]
-            if os.environ.get("GB_SEARCH_RJ_REPLACE", "0").strip()
-            in ("1", "true", "True", "yes", "on")
+            if read_env("GB_SEARCH_RJ_REPLACE").strip() in ("1", "true", "True", "yes", "on")
             else [])
 
 
@@ -416,12 +414,11 @@ def in_model(slot):
     # job 634's gb_search_1 iteration 1, reaching IMGROUP pass 14.
     # GB_SEARCH_IN_MODEL_REPLACE=1 restores it; reinstate it alongside
     # rj_replace in gb_search_3, not on its own.
-    if slot == "in_model_replace" and os.environ.get(
-            "GB_SEARCH_IN_MODEL_REPLACE", "0").strip() not in (
+    if slot == "in_model_replace" and read_env("GB_SEARCH_IN_MODEL_REPLACE").strip() not in (
                 "1", "true", "True", "yes", "on"):
         return []
     return ([Move(slot, branch="gb")]
-            if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
+            if _env_flag("GB_SEARCH_IN_MODEL") else [])
 
 
 class Shared:
@@ -491,8 +488,8 @@ class Shared:
         # the whole search stage, which is the disease the move exists to cure.
         self.vgb_ridge_on = (
             _has_vgb
-            and _env_flag("VGB_CHIRP_MASS_BASIS", "1")
-            and _env_flag("GB_RIDGE_GIBBS", "1")
+            and _env_flag("VGB_CHIRP_MASS_BASIS")
+            and _env_flag("GB_RIDGE_GIBBS")
         )
         self.noise_names = _noise_names = (["psd_pe"] if _has_psd else []) + (
             ["galfor_pe"] if _has_galfor else [])
@@ -512,8 +509,7 @@ class Shared:
         # galfor out of it would leave the run with no foreground fit at all. That
         # is why this filters a separate name list rather than _noise_names itself.
         _noise_psd_only = _env_flag("STAGE_NOISE_PSD_ONLY")
-        if _noise_psd_only and _has_galfor and not os.environ.get(
-                "GALFOR_START_PARAMS", "").strip():
+        if _noise_psd_only and _has_galfor and not read_env("GALFOR_START_PARAMS", "").strip():
             # A frozen branch sits at its START coordinates, and with no pin those
             # are a PRIOR DRAW. The run would then hunt GBs against a random
             # foreground for the whole of noise_search, gb_search_1 and
@@ -549,8 +545,8 @@ class Shared:
         # needs, and otherwise ~2. GB_SEARCH_NOISE_ITERS_PER_STEP (default 0 =
         # the global MAXLOGL_ITERS_PER_STEP ceiling) is only a hard cap. The
         # standalone noise stages above are untouched.
-        self.gb_noise_checks = int(os.environ.get("GB_SEARCH_NOISE_CHECKS", "1"))
-        self.gb_noise_cap = int(os.environ.get("GB_SEARCH_NOISE_ITERS_PER_STEP", "0"))
+        self.gb_noise_checks = int(read_env("GB_SEARCH_NOISE_CHECKS"))
+        self.gb_noise_cap = int(read_env("GB_SEARCH_NOISE_ITERS_PER_STEP"))
 
         # ---- GB_SEARCH_SAMPLE_NOISE_ALL_STAGES (user ruling 2026-09-26) -------
         # Every v9 GB search stage samples the noise, not just gb_search_3: the
@@ -602,8 +598,7 @@ class Shared:
         # sobbhspecialmove._LL_SPAN_KEYS' header), so the only lever on it is
         # how many calls run: num_repeats (20 -> 10 the same day) and this
         # cadence. full_pe is untouched — all three run every iteration there.
-        self.search_source_every = _gb_search_src_every = int(
-            os.environ.get("GB_SEARCH_SOURCE_EVERY", "5"))
+        self.search_source_every = _gb_search_src_every = int(read_env("GB_SEARCH_SOURCE_EVERY"))
         if _gb_search_src_every < 1:
             raise ValueError(
                 f"GB_SEARCH_SOURCE_EVERY={_gb_search_src_every} must be >= 1.")
@@ -711,9 +706,9 @@ def noise_stages(run):
     # start (psd seeded, galfor prior-drawn) with the noise stages skipped
     # would enter gb_search_1 -- which does not sample noise at all -- with a
     # random foreground, and stay there for two whole stages.
-    _noise_pinned = bool(os.environ.get("PSD_START_PARAMS", "").strip()) and (
+    _noise_pinned = bool(read_env("PSD_START_PARAMS", "").strip()) and (
         not run.has_galfor
-        or bool(os.environ.get("GALFOR_START_PARAMS", "").strip()))
+        or bool(read_env("GALFOR_START_PARAMS", "").strip()))
     _force_noise = _env_flag("STAGE_FORCE_NOISE_SEARCH")
     if _v9_search_enabled() and _noise_pinned and not _force_noise:
         print(
@@ -737,7 +732,7 @@ def noise_stages(run):
             _unpinned = [
                 n for n, v in (("PSD_START_PARAMS", run.has_psd),
                                ("GALFOR_START_PARAMS", run.has_galfor))
-                if v and not os.environ.get(n, "").strip()
+                if v and not read_env(n, "").strip()
             ]
             print(
                 "[combined] v9: the noise stage(s) are KEPT -- "
@@ -917,13 +912,13 @@ def _say_where_the_sources_start(run):
     # recipe printout and the launch log carry it; the decision itself is
     # logged per branch at load ("[SOURCE-WARM] ...").
     if run.armed_sources:
-        _sws = os.environ.get("SOURCE_WARM_START_STORE", "").strip()
+        _sws = read_env("SOURCE_WARM_START_STORE", "").strip()
         if _sws:
             print(f"[combined] source warm start: {_sws} (seed SNR > "
-                  f"{os.environ.get('SOURCE_WARM_START_SNR_MIN', '10')}; seed ids "
-                  f"mbh={os.environ.get('MBH_SOURCE_WARM_START_IDS', '?')} "
-                  f"emri={os.environ.get('EMRI_SOURCE_WARM_START_IDS', '?')} "
-                  f"sobbh={os.environ.get('SOBBH_SOURCE_WARM_START_IDS', '?')}); "
+                  f"{read_env('SOURCE_WARM_START_SNR_MIN')}; seed ids "
+                  f"mbh={read_env('MBH_SOURCE_WARM_START_IDS', '?')} "
+                  f"emri={read_env('EMRI_SOURCE_WARM_START_IDS', '?')} "
+                  f"sobbh={read_env('SOBBH_SOURCE_WARM_START_IDS', '?')}); "
                   "other leaves at *_START_FACTOR", flush=True)
         else:
             print("[combined] source warm start: OFF (every source leaf at "
@@ -990,7 +985,7 @@ def gb_stages(run, source_search=None):
     # what remains is expensive per hit and rarely productive, so it
     # rides a cadence instead of the every-iteration schedule stages 1-2
     # give it.
-    _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
+    _warm3 = int(read_env("GB_SEARCH_3_WARM_EVERY"))
     if _warm3 < 1:
         raise ValueError(
             f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
@@ -1009,7 +1004,7 @@ def gb_stages(run, source_search=None):
     # phase max, etc.)", stage 1 being the one that carries that profile.
     seed = [seed_stage(run, _seed_profile(_profiles))] if _seed_iters() > 0 else []
     # composed before the search stages: the log lines come in this order
-    replica = [replica_pe_stage(run)] if _env_flag("STAGE_REPLICA_PE", "1") else []
+    replica = [replica_pe_stage(run)] if _env_flag("STAGE_REPLICA_PE") else []
     # SOURCE_SEARCH_POSITION=after_seed (2026-10-08): the fixed-dim source
     # seed between gb_search_seed and gb_search_1 (refused above when no
     # seed composes, so it can never land anywhere else).
@@ -1160,7 +1155,7 @@ def search_stage(run, name, *, noise_mode, warm_every=1, source_every=None,
         if _rfe() is not None:
             raise ValueError(
                 f"{name}: GALFOR_RATCHET=1 with the cycle-end noise convergence "
-                f"({_stage_knob(name, 'NOISE_MODE')}=cycle_end): two different "
+                f"({_stage_knob(name, 'GB_SEARCH_{N}_NOISE_MODE')}=cycle_end): two different "
                 "noise designs for one stage. The ruled 9mo/1yr recipe has no "
                 "ratchet; drop one of the two.")
     # SAMPLED noise: the legacy gb_search composition verbatim -- the
@@ -1297,14 +1292,14 @@ def search_stage(run, name, *, noise_mode, warm_every=1, source_every=None,
             + in_model("in_model_removal")
             + _noise_rem
             + ([Move("gb_ridge_gibbs", branch="gb")]
-               if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+               if read_env("GB_RIDGE_GIBBS") == "1" else [])
             + run.vgb_ridge()
             + _sources
             + _noise_end
         ),
         step_kwargs=dict(
             plateau_branch="gb",
-            convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
+            convergence_iter=int(read_env("GB_PLATEAU_ITERS")),
             stage_name=name,
             profile=dict(_profile),
             **ratchet,
@@ -1318,13 +1313,13 @@ def _noise_at_the_end_of_the_cycle(run, name, noise_max_rounds):
     """The one noise move of a stage with the noise mode ``cycle_end``."""
     _noise_end = JointMaxLogLSearch(
         "noise_cycle_end_search", list(run.noise_names), branch="psd",
-        num_checks=int(os.environ.get("NOISE_SEARCH_CHECKS", "5")),
+        num_checks=int(read_env("NOISE_SEARCH_CHECKS")),
         iters_per_step=int(noise_max_rounds),
         restart_each_propose=True)
     print(f"[combined] {name}: noise sampled by ONE {'+'.join(run.noise_names)} "
           f"search TO CONVERGENCE at the END of every cycle "
           f"({_noise_end.num_checks} flat round(s) per walker within "
-          f"MAXLOGL_TOL={os.environ.get('MAXLOGL_TOL', '5.0 (code default)')} "
+          f"MAXLOGL_TOL={read_env('MAXLOGL_TOL', '5 (code default)')} "
           f"nats, afresh each cycle, ceiling {int(noise_max_rounds)} rounds); "
           f"no leading rider, no interleaved slots.", flush=True)
     return _noise_end
@@ -1373,14 +1368,14 @@ def galfor_ratchet(run, name):
     # GALFOR_RATCHET_END_STAGE_ON_STOP (user design 2026-10-03: "make gb
     # search 3 only the ratcheting and foreground convergence"): the stage
     # ends when the stop rule ends the ratchet; the replica-PE stage follows.
-    _ratchet_end_stage = _env_flag("GALFOR_RATCHET_END_STAGE_ON_STOP", "1")
+    _ratchet_end_stage = _env_flag("GALFOR_RATCHET_END_STAGE_ON_STOP")
     # GALFOR_RATCHET_MIN_NUDGES: the stop may not fire before this many
     # nudges have run in the process (user ruling 2026-10-02: "I want to
     # force at least 1 more nudge"); 0 = no floor
-    _ratchet_min_nudges = int(os.environ.get("GALFOR_RATCHET_MIN_NUDGES", "0").strip() or 0)
+    _ratchet_min_nudges = int(read_env("GALFOR_RATCHET_MIN_NUDGES").strip() or 0)
     if _ratchet_min_nudges < 0:
         raise ValueError(f"GALFOR_RATCHET_MIN_NUDGES={_ratchet_min_nudges} must be >= 0.")
-    if not _env_flag("GB_SEARCH_IN_MODEL", "1"):
+    if not _env_flag("GB_SEARCH_IN_MODEL"):
         raise ValueError(
             "GALFOR_RATCHET=1 needs GB_SEARCH_IN_MODEL=1: every noise change "
             "(forced or free) is followed by one GB in-model pass so the "
@@ -1398,18 +1393,16 @@ def galfor_ratchet(run, name):
     # GALFOR_RATCHET_RELEASE_ITERS rounds per release (200; a round
     # is PSD_NUM_PROP_REPEATS + GALFOR_NUM_PROP_REPEATS proposals per
     # walker, ~1-5 s). The search starts afresh on every release.
-    _rel_checks = int(os.environ.get(
-        "GALFOR_RATCHET_RELEASE_CHECKS",
-        os.environ.get("NOISE_SEARCH_CHECKS", "5")))
+    _rel_checks = int(read_env("GALFOR_RATCHET_RELEASE_CHECKS", read_env("NOISE_SEARCH_CHECKS")))
     # the cap exists so a release cannot run unbounded on a broken
     # likelihood; it must never be the thing that ENDS a healthy one
     # (user ruling 2026-10-02: "make this higher. We do not want it
     # to hit that"). 5000 rounds is 1.5-7 h at 1-5 s per round; job
     # 675's release from the pinned start took 17.
-    _rel_cap = int(os.environ.get("GALFOR_RATCHET_RELEASE_ITERS", "5000"))
+    _rel_cap = int(read_env("GALFOR_RATCHET_RELEASE_ITERS"))
     # the release's OWN tolerance (user ruling 2026-10-02: 5, not the
     # global MAXLOGL_TOL=20 -- "I just want to see it converged")
-    _rel_tol = float(os.environ.get("GALFOR_RATCHET_RELEASE_TOL", "5"))
+    _rel_tol = float(read_env("GALFOR_RATCHET_RELEASE_TOL"))
     if _rel_checks < 1 or _rel_cap < 1 or not _rel_tol > 0:
         raise ValueError(
             f"GALFOR_RATCHET_RELEASE_CHECKS={_rel_checks} and "
@@ -1478,7 +1471,7 @@ def _pe_moves(run, source_cadence: bool):
             + pe_fstat_moves() + [
         Move("rj_prior_pe", branch="gb"),
     ] + ([Move("gb_ridge_gibbs", branch="gb")]
-         if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+         if read_env("GB_RIDGE_GIBBS") == "1" else [])
         + run.vgb + run.vgb_ridge())
 
 
@@ -1571,12 +1564,9 @@ def legacy_stages(run):
             ] + run.noise_slot("noise_joint_search_2") + replace() + [
                 Move("rj_prior_removal", branch="gb"),
             ] + ([Move("gb_ridge_gibbs", branch="gb")]
-                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+                 if read_env("GB_RIDGE_GIBBS") == "1" else [])
             + run.vgb_ridge(),
-            step_kwargs=dict(
-                plateau_branch="gb",
-                convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
-            ),
+            step_kwargs=dict(plateau_branch="gb", convergence_iter=int(read_env("GB_PLATEAU_ITERS"))),
             combine_kwargs=dict(share_temperature_control=False),
         ),
         Stage(
@@ -1591,7 +1581,7 @@ def legacy_stages(run):
             moves=run.noise_pe + run.source_pe() + warm_pe() + pe_fstat_moves() + [
                 Move("rj_prior_pe", branch="gb"),
             ] + ([Move("gb_ridge_gibbs", branch="gb")]
-                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+                 if read_env("GB_RIDGE_GIBBS") == "1" else [])
             + run.vgb + run.vgb_ridge(),
             combine_kwargs=_pe_combine_kwargs(),
         ),
@@ -1637,7 +1627,7 @@ def gb_only_stages(fit):
     # no source moves in the GB-only variant, so the replica is
     # full_pe's moves plus the convergence stop, nothing else.
     _gb_only_replica = []
-    if _env_flag("STAGE_REPLICA_PE", "1"):
+    if _env_flag("STAGE_REPLICA_PE"):
         _rk = _replica_pe_knobs()
         _gb_only_replica = [Stage(
             name="replica_pe", kind="replica_pe",
@@ -1646,7 +1636,7 @@ def gb_only_stages(fit):
                              stage_name="replica_pe", **_rk),
             combine_kwargs={**_pe_combine_kwargs(), "weighted_cycle": False},
         )]
-    _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
+    _warm3 = int(read_env("GB_SEARCH_3_WARM_EVERY"))
     if _warm3 < 1:
         raise ValueError(
             f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
@@ -1658,11 +1648,11 @@ def gb_only_stages(fit):
     # stage-3 default, like GB_SEARCH_SAMPLE_NOISE_ALL_STAGES, is
     # simply moot under GB_ONLY, as before).
     for _name, _p, _s in _profiles:
-        _k = _stage_knob(_name, "NOISE_MODE")
-        if (os.environ.get(_k) or "").strip() and \
+        _k = _stage_knob(_name, "GB_SEARCH_{N}_NOISE_MODE")
+        if (read_env(_k, None) or "").strip() and \
                 search_stage_noise_mode(_name, _s) != "fixed":
             raise ValueError(
-                f"{_k}={os.environ[_k]!r} under GB_ONLY=1: the gb-only "
+                f"{_k}={read_env(_k, None)!r} under GB_ONLY=1: the gb-only "
                 "composition has no psd/galfor branch to sample.")
     _gb_only_stages = []
     # gb_search_seed leads here TOO. There are two v9 stage
@@ -1702,8 +1692,7 @@ def gb_only_stages(fit):
                    + ridge()),
             step_kwargs=dict(
                 plateau_branch="gb",
-                convergence_iter=int(
-                    os.environ.get("GB_PLATEAU_ITERS", "5")),
+                convergence_iter=int(read_env("GB_PLATEAU_ITERS")),
                 stage_name=_name, profile=dict(_prof),
             ),
             combine_kwargs=dict(share_temperature_control=False),
@@ -1715,7 +1704,7 @@ def ridge():
     """The move along which mass, frequency change and distance vary but the signal does not."""
     # Fresh Move descriptor per stage (never share one instance).
     return ([Move("gb_ridge_gibbs", branch="gb")]
-            if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+            if read_env("GB_RIDGE_GIBBS") == "1" else [])
 
 
 def gb_only_in_model(slot):
@@ -1728,12 +1717,11 @@ def gb_only_in_model(slot):
     # there are TWO stage assemblies in this file and gating only
     # one of them is the "knob resolves, consuming path never runs"
     # shape that has produced several defects in this run.
-    if slot == "in_model_replace" and os.environ.get(
-            "GB_SEARCH_IN_MODEL_REPLACE", "0").strip() not in (
+    if slot == "in_model_replace" and read_env("GB_SEARCH_IN_MODEL_REPLACE").strip() not in (
                 "1", "true", "True", "yes", "on"):
         return []
     return ([Move(slot, branch="gb")]
-            if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
+            if _env_flag("GB_SEARCH_IN_MODEL") else [])
 
 
 def _gb_only_pe_moves():
@@ -1758,12 +1746,7 @@ def _gb_only_legacy_stages():
             ] + replace() + [
                 Move("rj_prior_removal", branch="gb"),
             ] + ridge(),
-            step_kwargs=dict(
-                plateau_branch="gb",
-                convergence_iter=int(
-                    os.environ.get("GB_PLATEAU_ITERS", "5")
-                ),
-            ),
+            step_kwargs=dict(plateau_branch="gb", convergence_iter=int(read_env("GB_PLATEAU_ITERS"))),
             combine_kwargs=dict(share_temperature_control=False),
         ),
         Stage(

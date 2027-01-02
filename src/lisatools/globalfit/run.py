@@ -149,6 +149,7 @@ from eryn.state import State as eryn_State
 from eryn.utils.plot import PlotContainer
 
 from contextlib import nullcontext as _nullcontext
+from ..utils.env_register import read_env
 
 
 def _rss_mb() -> float:
@@ -232,7 +233,7 @@ def null_check_only() -> bool:
         bool: True when ``NULL_CHECK_ONLY`` is ``1`` / ``true`` / ``yes`` /
         ``on`` (case-insensitive, stripped).
     """
-    return os.environ.get("NULL_CHECK_ONLY", "").strip().lower() in _NULL_CHECK_TRUE
+    return read_env("NULL_CHECK_ONLY", "").strip().lower() in _NULL_CHECK_TRUE
 
 
 def warn_leftover_checkpoint(store_path: str, log=None) -> bool:
@@ -1764,7 +1765,7 @@ class GlobalFit:
             for _nb in ("psd", "galfor"):
                 if _nb not in coords:
                     continue
-                _raw = os.environ.get(f"{_nb.upper()}_START_PARAMS", "").strip()
+                _raw = read_env("{BRANCH}_START_PARAMS", "", of=_nb.upper()).strip()
                 if not _raw:
                     continue
                 coords[_nb] = self._seed_noise_start_coords(
@@ -1785,7 +1786,7 @@ class GlobalFit:
                     # START_FACTOR convention). MBH_START_FACTOR=0 -> exact
                     # injection (as the mojito null checks use); larger -> push
                     # the starts further out.
-                    factor = float(os.environ.get("MBH_START_FACTOR", "1e-5"))
+                    factor = float(read_env("MBH_START_FACTOR"))
                     inj = np.asarray(self.curr.source_info["mbh"].injection)
                     if inj.ndim == 1:
                         inj = inj[None, :]
@@ -1812,7 +1813,7 @@ class GlobalFit:
                 self.logger.debug("override emri starting coords to be close to the injection")
                 # Env-adjustable, MULTIPLICATIVE ``x * (1 + factor * randn)``
                 # (EMRI_START_FACTOR=0 -> exact injection).
-                factor = float(os.environ.get("EMRI_START_FACTOR", "1e-5"))
+                factor = float(read_env("EMRI_START_FACTOR"))
 
                 # Multi-leaf safe: accepts either a flat ``(ndim,)`` injection
                 # (broadcast across all leaves) or a per-leaf ``(nleaves, ndim)``
@@ -1858,7 +1859,7 @@ class GlobalFit:
                     f"GB injection rows ({n_inj}) exceed nleaves_max "
                     f"({nleaves_gb})."
                 )
-                factor = float(os.environ.get("GB_START_FACTOR", "1e-4"))
+                factor = float(read_env("GB_START_FACTOR"))
                 inds["gb"][:] = False
                 inds["gb"][:, :, :n_inj] = True
                 coords["gb"][:, :, :n_inj, :] = inj[None, None] * (
@@ -1884,7 +1885,7 @@ class GlobalFit:
                     )
                     # Env-adjustable, MULTIPLICATIVE ``x * (1 + factor * randn)``
                     # (SOBBH_START_FACTOR=0 -> exact injection).
-                    factor = float(os.environ.get("SOBBH_START_FACTOR", "1e-5"))
+                    factor = float(read_env("SOBBH_START_FACTOR"))
                     inj = np.asarray(self.curr.source_info["sobbh"].injection)
                     if inj.ndim == 1:
                         inj = inj[None, :]
@@ -1923,7 +1924,7 @@ class GlobalFit:
                 inj = getattr(self.curr.source_info.get(key), "injection", None)
                 if inj is None:
                     continue
-                factor = float(os.environ.get(f"{key.upper()}_START_FACTOR", "1e-5"))
+                factor = float(read_env("{BRANCH}_START_FACTOR", "1e-5", of=key.upper()))
                 inj = np.asarray(inj, dtype=float)
                 if inj.ndim == 1:
                     inj = inj[None, :]
@@ -2891,9 +2892,7 @@ class GlobalFit:
             WalkerFanout | None: The fan-out (its clock seeded with the
             resolved seed base), or ``None`` in single mode.
         """
-        if self.layout.is_single() and os.environ.get(
-            "GB_PROPOSE_ORCHESTRATE", "0"
-        ) != "1":
+        if self.layout.is_single() and read_env("GB_PROPOSE_ORCHESTRATE") != "1":
             return None
         from .communication.fanout import WalkerFanout
 
@@ -3343,7 +3342,7 @@ class GlobalFit:
         # [layer-chi2 diag; GB_LAYER_CHI2=1] Where does the post-subtraction
         # residual live in frequency? Edge layers -> out-of-window source
         # leakage (not subtracted); center -> subtraction bug; even -> global.
-        if os.environ.get("GB_LAYER_CHI2"):
+        if read_env("GB_LAYER_CHI2"):
             try:
                 _ds = self.curr.general_info.domain_settings
                 _res = np.asarray(asnumpy(acs.flatten()[0].data_res_arr.arr))

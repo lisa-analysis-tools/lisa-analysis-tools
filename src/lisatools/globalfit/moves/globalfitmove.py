@@ -35,7 +35,6 @@ Env knobs read here (all at call time): ``GF_SUBSTATE_CHECK`` (default ``1``),
 import contextlib
 import dataclasses
 import logging
-import os
 import resource
 import sys
 import time
@@ -45,6 +44,7 @@ import numpy as np
 from eryn.moves import CombineMove
 
 from ...utils import stagetimer
+from ...utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -704,7 +704,7 @@ def substate_check_enabled() -> bool:
     Returns:
         bool: ``False`` only when ``GF_SUBSTATE_CHECK`` is exactly ``"0"``.
     """
-    return os.environ.get("GF_SUBSTATE_CHECK", "1") != "0"
+    return read_env("GF_SUBSTATE_CHECK") != "0"
 
 
 def pe_rj_fstat_residual_split() -> float:
@@ -729,7 +729,7 @@ def pe_rj_fstat_residual_split() -> float:
     Raises:
         ValueError: The value is not finite or lies outside ``[0, 1]``.
     """
-    raw = os.environ.get("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT", "").strip() or "0.5"
+    raw = read_env("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT").strip() or default_of("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT")
     s = float(raw)
     if not np.isfinite(s) or not (0.0 <= s <= 1.0):
         raise ValueError(
@@ -1159,11 +1159,11 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                 absolute fractions summing above 1 (and see
                 :func:`pe_rj_fstat_residual_split`).
         """
-        if os.environ.get("GB_PE_RJ_DRAW_ONE", "0") != "1":
+        if read_env("GB_PE_RJ_DRAW_ONE") != "1":
             return False, None
-        raw_f = os.environ.get("GB_PE_RJ_FSTAT_FRACTION", "0.8")
-        raw_w = os.environ.get("GB_PE_RJ_WARM_FRACTION", "0")
-        raw_p = os.environ.get("GB_PE_RJ_PARA_FRACTION", "0")
+        raw_f = read_env("GB_PE_RJ_FSTAT_FRACTION")
+        raw_w = read_env("GB_PE_RJ_WARM_FRACTION")
+        raw_p = read_env("GB_PE_RJ_PARA_FRACTION")
         p_f, p_w, p_p = float(raw_f), float(raw_w), float(raw_p)
         for name, raw, p in (("GB_PE_RJ_FSTAT_FRACTION", raw_f, p_f),
                              ("GB_PE_RJ_WARM_FRACTION", raw_w, p_w),
@@ -1704,7 +1704,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # stage only needs the noise model roughly converged before the next
         # stage samples it in PE mode); MAXLOGL_TOL overrides, 0 restores
         # the strict any-improvement rule.
-        self.tol = float(os.environ.get("MAXLOGL_TOL", tol))
+        self.tol = float(read_env("MAXLOGL_TOL", tol))
         # Hard ceiling on the plateau loop. 0 = unbounded, which is what
         # PSDMove.run_move_max_likelihood does -- fine when one move owns a
         # cheap likelihood, dangerous here: this can wrap several moves over
@@ -1712,7 +1712,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # back to the ACA route), so a likelihood that keeps twitching by
         # 1e-9 never trips the plateau and the stage never ends.
         # MAXLOGL_MAX_ITER overrides.
-        self.max_iter = int(os.environ.get("MAXLOGL_MAX_ITER", max_iter))
+        self.max_iter = int(read_env("MAXLOGL_MAX_ITER", max_iter))
 
     def _propose_moves(self, model, state):
         """One chunk of the joint plateau loop (see the class docstring).
@@ -1744,7 +1744,7 @@ class MaxLogLCombineMove(GFCombineMove):
             self.maxlogl_plateau_done = False
         _cap = getattr(self, "iters_per_step", None)
         max_inner = (
-            int(os.environ.get("MAXLOGL_ITERS_PER_STEP", "10"))
+            int(read_env("MAXLOGL_ITERS_PER_STEP"))
             if _cap is None else int(_cap)
         )
         # ---- PER-WALKER PLATEAU (user ruling 2026-09-26) -------------------
@@ -1767,7 +1767,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # its own changed_once latch, and the stage advances only when the
         # LAGGARD has plateaued. MAXLOGL_PER_WALKER=0 restores the old
         # best-walker scalar rule bit-identically.
-        _pw_env = os.environ.get("MAXLOGL_PER_WALKER", "1").strip()
+        _pw_env = read_env("MAXLOGL_PER_WALKER").strip()
         per_walker = _pw_env not in ("0", "false", "False", "no", "off", "")
         if not hasattr(self, "_ml_state"):
             _n = 1
@@ -1811,7 +1811,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # is independent of this and is ON by default.
         _freeze = (
             per_walker
-            and os.environ.get("MAXLOGL_FREEZE_CONVERGED", "0").strip()
+            and read_env("MAXLOGL_FREEZE_CONVERGED").strip()
             in ("1", "true", "True", "yes", "on")
             and str(getattr(self, "gf_stage_kind", "")) == "search"
         )
@@ -1822,7 +1822,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # output and no fixed length, so without it a long stage is
         # indistinguishable from a hung one -- which is exactly what the
         # first full-band run looked like. MAXLOGL_LOG_EVERY=0 silences it.
-        log_every = int(os.environ.get("MAXLOGL_LOG_EVERY", "1"))
+        log_every = int(read_env("MAXLOGL_LOG_EVERY"))
         inner = 0
         while inner < max_inner and (
             int(ms["num_so_far"].min()) < self.num_checks or accepted is None

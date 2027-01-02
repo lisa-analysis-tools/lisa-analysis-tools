@@ -98,6 +98,14 @@ from ..loginfo import init_logger
 from ..moves import FunctionMove, Move, MoveBuildContext
 from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
+from ...utils.env_register import (
+    ENV_ALIASES,
+    REMOVED_ENV,
+    default_of,
+    kind_of,
+    read_env,
+    unknown_variables,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,65 +123,39 @@ __all__ = [
 # Environment-backed defaults
 # ---------------------------------------------------------------------------
 
+# The names of all variables, their defaults and the older names are in
+# lisatools.utils.env_register.
+
 _BOOL_TRUE = ("1", "true", "yes", "on")
 _BOOL_FALSE = ("0", "false", "no", "off")
 
-#: NAMING RULE: an environment knob is the **capitalized attribute name** of the
-#: field it seeds — ``general.data_mode`` -> ``DATA_MODE``,
-#: ``general.num_iterations`` -> ``NUM_ITERATIONS``. Per-branch blocks add the
-#: branch namespace as a prefix (``gb.min_freq`` -> ``GB_MIN_FREQ``) because the
-#: bare name would collide with the general block's field of the same name.
-#:
-#: This table maps each canonical name to the legacy names it replaced. The
-#: legacy spellings are still honored (with a DeprecationWarning) so existing
-#: runbooks keep working: an unrecognized env var is *silently ignored*, so a
-#: hard rename would quietly downgrade ``GF_NUM_ITER=1000`` to the default
-#: rather than fail loudly. Prefer the canonical name in new code.
-ENV_ALIASES: typing.Dict[str, typing.Tuple[str, ...]] = {
-    "NUM_ITERATIONS": ("GF_NUM_ITER",),
-    "DATA_MODE": ("DATA_PROCESSOR",),
-    "MAKE_DIAGNOSTIC_PLOTS": ("MAKE_PLOTS",),
-    "WAVELET_DURATION_MIN": ("WAVELET_DUR_MIN",),
-    "WAVELET_DURATION_MAX": ("WAVELET_DUR_MAX",),
-    "FIT_SGWB": ("ALL_SOURCES_SGWB",),
-    "GB_USE_ASTROPHYSICAL_F0_MC_PRIOR": ("GB_F0MC_GMM_PRIOR",),
-}
-
-
-#: Environment variables whose feature was removed: name -> what to do instead.
-#: They have no effect. The first fit constructed in a process warns about the ones
-#: that are set (:func:`warn_removed_env`), so that an old script does not seem to
-#: work.
-REMOVED_ENV: typing.Dict[str, str] = {
-    "MIDIT_CHECKPOINT": (
-        "the mid-iteration checkpoint was removed. A run resumes from the last row "
-        "of its store; to lose less work, let it store rows more often (see 'How "
-        "often a run saves' in the stock global fits page of the documentation)"
-    ),
-    **dict.fromkeys(("GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST"), (
-        "no ready-made fit ever used it. GB_NTEMPS gives the number of temperatures of the "
-        "galactic binaries, and fit.gb.betas the temperatures themselves"
-    )),
-}
+#: "take the default of the register"
+_REGISTERED = object()
 
 _REMOVED_ENV_WARNED = set()
 
 
 def warn_removed_env() -> None:
-    """Warn once per process, on the first MPI rank, about set :data:`REMOVED_ENV` names."""
-    names = [n for n in REMOVED_ENV if n in os.environ and n not in _REMOVED_ENV_WARNED]
-    if not names:
+    """Warn about variables that are set and do nothing.
+
+    These are the ones of a removed feature (:data:`~lisatools.utils.env_register.REMOVED_ENV`) and
+    the ones that look like ours but that nothing reads, which are misspelt. Each is named once per
+    process, on the first MPI rank.
+    """
+    messages = {name: f"{name}={os.environ[name]!r} has no effect: {why}."
+                for name, why in REMOVED_ENV.items() if name in os.environ}
+    for name, close in unknown_variables().items():
+        messages[name] = (f"{name}={os.environ[name]!r} has no effect: lisatools does not know this variable."
+                          + (f" Did you mean {' or '.join(close)}?" if close else ""))
+    new = [name for name in messages if name not in _REMOVED_ENV_WARNED]
+    if not new:
         return
-    _REMOVED_ENV_WARNED.update(names)
+    _REMOVED_ENV_WARNED.update(new)
     from mpi4py import MPI
 
     if MPI.COMM_WORLD.Get_rank() == 0:
-        for name in names:
-            warnings.warn(
-                f"{name}={os.environ[name]!r} has no effect: {REMOVED_ENV[name]}.",
-                UserWarning,
-                stacklevel=3,
-            )
+        for name in new:
+            warnings.warn(messages[name], UserWarning, stacklevel=3)
 
 
 def _env_lookup(var: str) -> typing.Optional[str]:
@@ -183,7 +165,7 @@ def _env_lookup(var: str) -> typing.Optional[str]:
     neither the canonical name nor any alias carries a value.
     """
     for name in (var, *ENV_ALIASES.get(var, ())):
-        raw = os.environ.get(name)
+        raw = read_env(name, None)
         if raw is not None and raw.strip() != "":
             if name != var:
                 warnings.warn(
@@ -197,11 +179,11 @@ def _env_lookup(var: str) -> typing.Optional[str]:
     return None
 
 
-def env_resolve(var: str, default, cast=str):
-    """Resolve ``default`` against the environment: env var wins over the hard default.
+def env_resolve(var: str, default=_REGISTERED, cast=None):
+    """The value of an environment variable, or else its default.
 
-    ``var`` is the canonical name — the capitalized attribute name (see
-    :data:`ENV_ALIASES`); deprecated aliases are still honored with a warning.
+    ``var`` is the canonical name — the capitalized attribute name; the older
+    names in :data:`ENV_ALIASES` are still honored with a warning.
     ``cast`` converts the raw string; ``bool`` accepts 1/0, true/false,
     yes/no, on/off (case-insensitive). Explicit user kwargs always beat this
     (they never consult it). A present-but-empty variable counts as unset.
@@ -209,10 +191,12 @@ def env_resolve(var: str, default, cast=str):
     Args:
         var: Canonical environment-variable name (e.g. ``"GB_NTEMPS"``).
         default: Value returned when neither ``var`` nor a deprecated alias
-            is set. Returned as-is (not passed through ``cast``).
-        cast (callable, optional): Converter applied to the raw string.
-            Default ``str``. ``bool`` is special-cased (see above); any other
-            callable is called as ``cast(raw)``.
+            is set. Returned as-is (not passed through ``cast``). Left out: the
+            default of the register (:mod:`lisatools.utils.env_register`). A
+            variable of your own, which is not there, needs one.
+        cast (callable, optional): Converter applied to the raw string. Left
+            out: the kind in the register, or ``str``. ``bool`` is special-cased
+            (see above); any other callable is called as ``cast(raw)``.
 
     Returns:
         object: The cast environment value, or ``default`` when unset.
@@ -233,7 +217,9 @@ def env_resolve(var: str, default, cast=str):
     """
     raw = _env_lookup(var)
     if raw is None:
-        return default
+        return default_of(var) if default is _REGISTERED else default
+    if cast is None:
+        cast = kind_of(var)
     if cast is bool:
         low = raw.strip().lower()
         if low in _BOOL_TRUE:
@@ -292,7 +278,7 @@ def bool_or_str(raw: str):
     return raw.strip()
 
 
-def env_default(var: str, default, cast=str):
+def env_default(var: str, default=_REGISTERED, cast=None):
     """``dataclasses.field(default_factory=...)`` helper for env-backed defaults.
 
     Resolution order is *explicit kwarg > environment variable > hard
@@ -305,9 +291,10 @@ def env_default(var: str, default, cast=str):
     Args:
         var: Canonical environment-variable name — the capitalized
             field name, prefixed with the branch for per-branch blocks.
-        default: Hard default used when the variable is unset.
-        cast (callable, optional): Converter for the raw string (see
-            :func:`env_resolve`). Default ``str``.
+        default: Hard default used when the variable is unset. Left out: that
+            of the register. A fit that wants another one gives it here.
+        cast (callable, optional): Converter for the raw string. Left out: the
+            kind in the register (see :func:`env_resolve`).
 
     Returns:
         callable: A zero-argument factory for ``dataclasses.field(default_factory=...)``.
@@ -376,7 +363,7 @@ def engine_ntemps_default():
     """
 
     def _factory():
-        if os.environ.get("NTEMPS") is not None:
+        if read_env("NTEMPS") is not None:
             raise ValueError(
                 "NTEMPS no longer controls stock global fits: the engine "
                 "runs cold-chain only (ntemps=1) and each branch tempers on "

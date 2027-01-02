@@ -85,6 +85,7 @@ import os
 import resource
 import sys
 import time
+from lisatools.utils.env_register import read_env
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
@@ -113,11 +114,8 @@ def _orbit_source_file() -> str:
         find_file,
     )
 
-    root = os.environ.get(
-        "MOJITO_DATA_PATH",
-        os.path.expanduser(
-            "~/.mojito_cache/brickmarket/mojito_light_v1_0_0"),
-    )
+    root = read_env("MOJITO_DATA_PATH", os.path.expanduser(
+            "~/.mojito_cache/brickmarket/mojito_light_v1_0_0"))
     tried = []
     gb = os.path.join(root, "data", "GB", "L1")
     try:
@@ -603,14 +601,12 @@ def main(argv=None):
     ap.add_argument("--max-wf", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--backend",
-                    default=os.environ.get("GB_WARM_START_REFEREE_BACKEND",
-                                           "cpu"),
+                    default=read_env("GB_WARM_START_REFEREE_BACKEND"),
                     help="template backend: cpu (default), cuda, cuda12x, "
                          "... or auto (cuda when cupy sees a device, "
                          "else cpu)")
     ap.add_argument("--chunk-gb", type=float,
-                    default=float(os.environ.get(
-                        "GB_WARM_START_REFEREE_CHUNK_GB", DEFAULT_CHUNK_GB)),
+                    default=float(read_env("GB_WARM_START_REFEREE_CHUNK_GB")),
                     help="memory budget of one merge-test template chunk "
                          "plus its overlap scratch [GB]")
     ap.add_argument("--out", default=None,

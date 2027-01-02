@@ -390,17 +390,24 @@ class LedgerTest(unittest.TestCase):
             # label: its bracket, or the empty cell and the credit if it had no slot
             here, had = slot[cells], block.resident
             opened = {key: np.where(had, factor * block.cell, other) for key, factor, other in (
-                ("ll0", 1, block.bare[:, None]), ("led0", 2, block.cell), ("rep0", 3, 10 * block.cell))}
+                ("ll0", 1, block.bare[:, None]), ("led0", 2, block.cell))}
             has = here >= 0
             np.testing.assert_array_equal(block.bracket["spec"][here[has]], block.label[has])
             for key, value in opened.items():
                 np.testing.assert_array_equal(block.bracket[key][here[has]], value[has])
+            # the count of repeats travels with the cell, and so does its opening value
+            np.testing.assert_array_equal(block.bracket["rep0"][here[has]], 3 * cells[has])
             # a label left without a slot is credited at once
             left = ~has & (cells != block.cell)
             np.testing.assert_allclose(
                 block.of(block.ledger)[left],
                 (opened["led0"] + block.bare[:, None] - opened["ll0"])[left], atol=1e-12)
-            np.testing.assert_array_equal(block.of(block.ledger)[~left], cells[~left])
+            # the others what the steps of their new cell add up to (cell + cell - 2 * cell)
+            moved = has & (cells != block.cell)
+            np.testing.assert_allclose(
+                block.of(block.ledger)[moved], (opened["led0"] - opened["ll0"])[moved], atol=1e-12)
+            stay = cells == block.cell
+            np.testing.assert_array_equal(block.of(block.ledger)[stay], cells[stay])
         self.assertGreater(accepted, 1000)
         self.assertGreater(without, 300)
 
@@ -412,11 +419,18 @@ class LedgerTest(unittest.TestCase):
             block.bracket[key][block.slot[block.resident]] = value[block.resident]
         return led - block.totals()
 
+    def _step(self, block, change):
+        """Accepted in-model steps: they change the totals of the rows, and are booked."""
+        block.ll_ref += change
+        block.ledger[block.t_i, block.w_i, block.b_i] += change
+
     def _assert_credits(self, block, opened):
         """A label is credited what it is worth now minus what it was worth at the
         opening: the jumps of the swaps, whatever has passed through it, and the
-        steps of the rows between the passes."""
+        steps of the rows between the passes. The sum of steps and jumps in the ledger
+        is the same, so the comparison of the two (``[GB_CELL_LL]``) is silent."""
         known = block.table[4]
+        np.testing.assert_allclose(block.of(block.ledger)[known], block.credits()[known], atol=1e-11)
         np.testing.assert_allclose(block.credits()[known], (opened + block.totals())[known], atol=1e-11)
 
     def test_the_credit_of_a_label_is_what_the_label_is_worth(self):
@@ -429,8 +443,8 @@ class LedgerTest(unittest.TestCase):
                 self._assert_credits(block, opened)
                 was, empty = empty, ~block.table[2]
                 back += int((was & ~empty).sum())
-                block.ll_ref[~block.frozen.ravel()[block.row_cell]] += rng.normal(
-                    0, 1, len(block.ll_ref))[~block.frozen.ravel()[block.row_cell]]
+                self._step(block, np.where(block.frozen.ravel()[block.row_cell], 0.0,
+                                           rng.normal(0, 1, len(block.ll_ref))))
             self._assert_credits(block, opened)
         self.assertGreater(accepted, 1000)
         self.assertGreater(back, 300)              # empty rungs that got a source
@@ -464,7 +478,7 @@ class LedgerTest(unittest.TestCase):
         block = _Block([[0.0, 0.0, 4.0]], _ladder(3), full, full, full, np.ones((1, 3), dtype=bool))
         opened = self._open(block, np.random.default_rng(1))
         for step, rung in ((0.0, 0), (-9.0, 1), (0.0, 2), (12.0, 0)):
-            block.ll_ref += step
+            self._step(block, step)
             block.sweep(np.full((1, 2), 0.5))
             self.assertEqual(int(block.t_i[0]), rung)
             self.assertEqual(block.table[2][0].tolist(), [t == rung for t in range(3)])

@@ -20,7 +20,6 @@ Entry points:
 
 from __future__ import annotations
 
-import os
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
@@ -40,6 +39,7 @@ from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
 from .utils.constants import lisaLT
 from .utils.utility import asnumpy, get_array_module
+from .utils.env_register import read_env
 
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
@@ -604,9 +604,9 @@ def psd_debug_checks_enabled() -> bool:
     why it is off by default). Read per call so it can be flipped at runtime.
 
     Returns:
-        bool: ``bool(int(os.environ.get("PSD_DEBUG_CHECKS", "0")))``.
+        bool: whether it is set to a number that is not 0.
     """
-    return bool(int(os.environ.get("PSD_DEBUG_CHECKS", "0")))
+    return bool(int(read_env("PSD_DEBUG_CHECKS")))
 
 
 def batched_residual_full_source_and_noise_likelihoods(

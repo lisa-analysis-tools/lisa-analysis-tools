@@ -86,6 +86,7 @@ from ..gb import (
     build_sighet_engine,
     check_one_gpu_per_process,
 )
+from .....utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -324,12 +325,8 @@ class GBNoFgGBSettings(GBSettings):
     # nleaves_max directly sets the proposal's sequential depth; sizing it
     # to the local catalogue keeps RJ birth headroom without paying for a
     # tail of ~always-empty slots. GB_NLEAVES_MAX / explicit kwarg wins.
-    nleaves_max: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GB_NLEAVES_MAX", None, int)
-    )
-    num_repeat_proposals: int = dataclasses.field(
-        default_factory=env_default("GB_NUM_REPEAT_PROPOSALS", 25, int)
-    )
+    nleaves_max: typing.Optional[int] = dataclasses.field(default_factory=env_default("GB_NLEAVES_MAX"))
+    num_repeat_proposals: int = dataclasses.field(default_factory=env_default("GB_NUM_REPEAT_PROPOSALS"))
     periodic: dict = dataclasses.field(default_factory=_default_gb_periodic)
     # Phase/frequency reference epoch. None -> resolved at build from the
     # data mode: the mojito catalogue epoch in mojito mode, the synthetic
@@ -352,24 +349,16 @@ class GBNoFgGBSettings(GBSettings):
     # at build so every downstream consumer (band edges, f0 prior,
     # data-band clipping, dynamic nleaves_max, debug plots) stays
     # consistent.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MIN_FREQ", 7.36e-3, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MAX_FREQ", 7.78e-3, float)
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("GB_MIN_FREQ", 7.36e-3))
+    max_freq: float = dataclasses.field(default_factory=env_default("GB_MAX_FREQ", 7.78e-3))
     # SECONDARY interface: center + layer count, in integer WDM-layer units
     # around ``center_freq`` (the samplable interior layer CONTAINS
     # center_freq; floor, not round). Used only when EITHER field is set
     # explicitly (kwarg or GB_CENTER_FREQ / GB_N_LAYERS env) — the unset one
     # fills from the legacy defaults (7.5e-3 / 3) — and then it overrides
     # min_freq/max_freq.
-    center_freq: typing.Optional[float] = dataclasses.field(
-        default_factory=env_default("GB_CENTER_FREQ", None, float)
-    )
-    n_layers: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GB_N_LAYERS", None, int)
-    )
+    center_freq: typing.Optional[float] = dataclasses.field(default_factory=env_default("GB_CENTER_FREQ"))
+    n_layers: typing.Optional[int] = dataclasses.field(default_factory=env_default("GB_N_LAYERS"))
     # GB_HIGHEST_FREQUENCIES (N, 1-based): center the GB band on the N-th
     # HIGHEST-frequency catalogue source (1 = highest, 2 = 2nd highest, ...),
     # ``n_layers`` wide. None (default) leaves the band at min_freq/max_freq
@@ -377,65 +366,49 @@ class GBNoFgGBSettings(GBSettings):
     # source f0 from the loaded catalogue at build. General replacement for
     # the debug runner's hardcoded per-source dicts.
     highest_frequencies: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GB_HIGHEST_FREQUENCIES", None, int)
+        default_factory=env_default("GB_HIGHEST_FREQUENCIES")
     )
     # DATA_BAND_LAYERS (memory knob): clip the DATA band — and every
     # per-walker ACA slab — to +-N layers around the GB band. None = full band.
-    data_band_layers: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("DATA_BAND_LAYERS", None, int)
-    )
+    data_band_layers: typing.Optional[int] = dataclasses.field(default_factory=env_default("DATA_BAND_LAYERS"))
     # FD basis only: GB band width in Hz centered on center_freq (None ->
     # the full data band so several bands survive the band-walker trim).
-    fd_bandwidth: typing.Optional[float] = dataclasses.field(
-        default_factory=env_default("GB_FD_BANDWIDTH", None, float)
-    )
+    fd_bandwidth: typing.Optional[float] = dataclasses.field(default_factory=env_default("GB_FD_BANDWIDTH"))
 
     # -- run-mode knobs --
     # mode="pe": leaves start AT the true catalogue points (SNR > 3 subset).
     # mode="search": zero-knowledge start; per-band progressive leaf caps.
-    mode: str = dataclasses.field(default_factory=env_default("GB_MODE", "pe", str))
+    mode: str = dataclasses.field(default_factory=env_default("GB_MODE"))
     # start="prior": PE dimensionality without truth seeding.
-    start: str = dataclasses.field(default_factory=env_default("GB_START", "truth", str))
+    start: str = dataclasses.field(default_factory=env_default("GB_START"))
     snr_threshold: float = 3.0
     # Focused-central-band mode: subtract neighboring-layer catalogue
     # sources from the data as KNOWN signals.
-    subtract_neighbors: bool = dataclasses.field(
-        default_factory=env_default("GB_SUBTRACT_NEIGHBORS", False, bool)
-    )
+    subtract_neighbors: bool = dataclasses.field(default_factory=env_default("GB_SUBTRACT_NEIGHBORS"))
     neighbor_window_layers: int = 4
     # Opt-in generalization of the above: subtract EVERY catalogue source
     # OUTSIDE the sampled band (``f0_lims``) as a known signal, over the
     # whole remaining data band. Default OFF -- out-of-band sources stay in
     # the data. Supersedes ``subtract_neighbors`` when on.
-    subtract_out_of_band: bool = dataclasses.field(
-        default_factory=env_default("GB_SUBTRACT_OUT_OF_BAND", False, bool)
-    )
+    subtract_out_of_band: bool = dataclasses.field(default_factory=env_default("GB_SUBTRACT_OUT_OF_BAND"))
 
     # -- chunked-het kernel sizes (WDM likelihood; validated defaults) --
-    nt_sub: int = dataclasses.field(default_factory=env_default("CHUNKED_NT_SUB", 256, int))
-    n_pad: int = dataclasses.field(default_factory=env_default("CHUNKED_N_PAD", 32, int))
-    n_sparse: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_SPARSE", 256, int)
-    )
-    n_cp_sig: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_CP_SIG", 48, int)
-    )
-    n_cp_orbit: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_CP_ORBIT", 32, int)
-    )
+    nt_sub: int = dataclasses.field(default_factory=env_default("CHUNKED_NT_SUB"))
+    n_pad: int = dataclasses.field(default_factory=env_default("CHUNKED_N_PAD"))
+    n_sparse: int = dataclasses.field(default_factory=env_default("CHUNKED_N_SPARSE"))
+    n_cp_sig: int = dataclasses.field(default_factory=env_default("CHUNKED_N_CP_SIG"))
+    n_cp_orbit: int = dataclasses.field(default_factory=env_default("CHUNKED_N_CP_ORBIT"))
     # In-move F-stat grid fit (GBSpecialRJFStatGridMove). Opt-in: when set,
     # the RJ birth move fits its own comb/peak grids inside setup() against
     # the live residual on its first hit, so a run needs no offline
     # plot_fstat_proposal_mojito.py prep. Scalars only (deepcopy/pickle-safe).
     # Pure in-model move inserted between the fstat-birth and removal moves
     # (GB_MODE=search only). On by default; GB_SEARCH_IN_MODEL=0 leaves it out.
-    search_in_model: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_IN_MODEL", True, bool)
-    )
+    search_in_model: bool = dataclasses.field(default_factory=env_default("GB_SEARCH_IN_MODEL"))
     fstat_fit_in_move: bool = dataclasses.field(
         # Default ON (2026-08-12 user ruling): the in-move fit against the
         # live residual is the production birth-grid path.
-        default_factory=env_default("GB_FSTAT_FIT_IN_MOVE", True, bool)
+        default_factory=env_default("GB_FSTAT_FIT_IN_MOVE")
     )
     fstat_refit_every: int = dataclasses.field(
         # Refit the F-stat birth grid every 2 global-fit ITERATIONS, the value
@@ -445,38 +418,28 @@ class GBNoFgGBSettings(GBSettings):
         # have their own cadence (GB_FSTAT_REFIT_EVERY_PE). 0 = fit once and
         # never refit, which leaves the birth grid pinned to the initial
         # residual for the whole run.
-        default_factory=env_default("GB_FSTAT_REFIT_EVERY", 2, int)
+        default_factory=env_default("GB_FSTAT_REFIT_EVERY")
     )
-    fstat_fit_dir: str = dataclasses.field(
-        default_factory=env_default("GB_FSTAT_FIT_DIR", "", str)
-    )
+    fstat_fit_dir: str = dataclasses.field(default_factory=env_default("GB_FSTAT_FIT_DIR"))
     # Sig-het in-model scoring (chunked-het delegate for RJ/fills/swaps).
     sighet_inmodel: bool = dataclasses.field(
         # Default ON (2026-08-12 user ruling): sig-het v5 is the production
         # in-model likelihood; the WDMSettings isinstance guard keeps FD
         # runs on their own path.
-        default_factory=env_default("GB_SIGHET_INMODEL", True, bool)
+        default_factory=env_default("GB_SIGHET_INMODEL")
     )
-    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", None, int)
-    )
-    sighet_n_sparse_fd: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)
-    )
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(default_factory=env_default("SIGHET_NT_LAYER"))
+    sighet_n_sparse_fd: int = dataclasses.field(default_factory=env_default("SIGHET_N_SPARSE_FD"))
     # Heterodyne-ratio magnitude clip; 0 = disabled (the kernel's FLOOR_EPS
     # guards the divide-by-small). A positive value silently saturates any
     # candidate whose amplitude ratio vs the fixed reference exceeds it —
     # diagnostic only, never for sampling runs.
-    sighet_max_r: float = dataclasses.field(
-        default_factory=env_default("SIGHET_MAX_R", 0.0, float)
-    )
+    sighet_max_r: float = dataclasses.field(default_factory=env_default("SIGHET_MAX_R"))
     # Control-point count for the sig-het spline waveform build (shared
     # machinery with chunked-het's N_cp_sig splines). -1 = AUTO (one node
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
-    sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", 256, int)
-    )
+    sighet_n_cp: int = dataclasses.field(default_factory=env_default("SIGHET_N_CP"))
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
     # exact build); >0 = fixed node count; -1 = ADAPTIVE from the batch's
@@ -484,7 +447,7 @@ class GBNoFgGBSettings(GBSettings):
     sighet_v3_nodes: int = dataclasses.field(
         # 64 = the full-frontier-validated node count (32 blows up at
         # 6mo/1yr; 128 at 4yr). Default ON with the v5 stack (2026-08-12).
-        default_factory=env_default("SIGHET_V3_NODES", 64, int)
+        default_factory=env_default("SIGHET_V3_NODES")
     )
     # Signal-het V4: the fitted ratio is resampled onto ``sighet_v4_knots``
     # FIXED, candidate-independent knots as linear complex values before the
@@ -494,7 +457,7 @@ class GBNoFgGBSettings(GBSettings):
     # (v4 reuses the v3 node fit).
     sighet_v4_knots: int = dataclasses.field(
         # 128 = measured-converged (64 lossy REJECTED, 256 buys nothing).
-        default_factory=env_default("SIGHET_V4_KNOTS", 128, int)
+        default_factory=env_default("SIGHET_V4_KNOTS")
     )
     # Sig-het REFERENCE-BUILD Tukey alpha, pinned EXPLICITLY (user ruling
     # 2026-08-19: equivalent tukey alphas across chunked-het / sig-het /
@@ -506,9 +469,7 @@ class GBNoFgGBSettings(GBSettings):
     # dissect's high-f 0.984). 0.01 = the recommended HET_WIDE value: taper
     # 11 layers, fully subsumed by the crop (EC >= taper); measured EXACT
     # (hh ratio 1.0000) in gb_sighet_invitro_probe.py.
-    sighet_tukey_alpha: float = dataclasses.field(
-        default_factory=env_default("SIGHET_TUKEY_ALPHA", 0.01, float)
-    )
+    sighet_tukey_alpha: float = dataclasses.field(default_factory=env_default("SIGHET_TUKEY_ALPHA"))
     # V4 evaluation mode: 0 = cooperative fixed-knot spline solve (PCR on
     # GPU); >0 = precomputed cardinal weights with this half-band -- no
     # solve, no block syncs, ~18 KB less shared memory.  Banded and PCR agree
@@ -521,11 +482,11 @@ class GBNoFgGBSettings(GBSettings):
     # Requires sighet_v4_knots > 0. Env: SIGHET_V5.
     sighet_v5: int = dataclasses.field(
         # v5 mode 1 = bit-identical to v4-banded, occupancy win.
-        default_factory=env_default("SIGHET_V5", 1, int)
+        default_factory=env_default("SIGHET_V5")
     )
     sighet_v4_band: int = dataclasses.field(
         # 16 = banded-gate default (1e-11 vs PCR, never slower).
-        default_factory=env_default("SIGHET_V4_BAND", 16, int)
+        default_factory=env_default("SIGHET_V4_BAND")
     )
     # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
     # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
@@ -534,27 +495,17 @@ class GBNoFgGBSettings(GBSettings):
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
-    sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
-    )
+    sighet_ref_build: str = dataclasses.field(default_factory=env_default("SIGHET_REF_BUILD"))
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
     # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
-    sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
-    )
+    sighet_anchor_engine: str = dataclasses.field(default_factory=env_default("SIGHET_ANCHOR_ENGINE"))
     # Information matrix of the in-model proposal: GBGPU's method ("lookup" needs
     # sighet_ref_build="lookup"), where it is built, and whether factors are kept.
     # Env: SIGHET_INFOMAT_ENGINE (shared with VGB), GB_INFOMAT_PER_BLOCK, GB_CHOL_CACHE.
-    sighet_infomat_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
-    )
-    infomat_per_block: bool = dataclasses.field(
-        default_factory=env_default("GB_INFOMAT_PER_BLOCK", True, bool)
-    )
-    chol_cache: bool = dataclasses.field(
-        default_factory=env_default("GB_CHOL_CACHE", True, bool)
-    )
+    sighet_infomat_engine: str = dataclasses.field(default_factory=env_default("SIGHET_INFOMAT_ENGINE"))
+    infomat_per_block: bool = dataclasses.field(default_factory=env_default("GB_INFOMAT_PER_BLOCK"))
+    chol_cache: bool = dataclasses.field(default_factory=env_default("GB_CHOL_CACHE"))
     # Per-row GB likelihood of the chunked delegate (RJ births / removals and
     # every score outside an in-model block): "lookup" (default) or "chunked" --
     # GBGPU's fused direct-to-WDM lookup scorer (gbgpu.gblookupcomputations.
@@ -563,32 +514,22 @@ class GBNoFgGBSettings(GBSettings):
     # erebor.gb.build_gb_wdm_comp for the GB and VGB branches). Needs a GBGPU
     # wheel with gb_lookup_get_ll (dev >= 8a6762c). Env: GB_LIKELIHOOD (every
     # launcher: lookup, Mike 2026-10-24).
-    likelihood: str = dataclasses.field(
-        default_factory=env_default("GB_LIKELIHOOD", "lookup", str)
-    )
+    likelihood: str = dataclasses.field(default_factory=env_default("GB_LIKELIHOOD"))
     # The lookup table: an explicit file, else the GB recipe table
     # (lisatools.wdm_lookup_store.GB_TABLE_RECIPE) in lookup_table_dir, built
     # once there (lock-protected) on first use.
-    lookup_table_path: str = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_TABLE_PATH", "", str)
-    )
-    lookup_table_dir: str = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_TABLE_DIR", "", str)
-    )
+    lookup_table_path: str = dataclasses.field(default_factory=env_default("GB_LOOKUP_TABLE_PATH"))
+    lookup_table_dir: str = dataclasses.field(default_factory=env_default("GB_LOOKUP_TABLE_DIR"))
     lookup_n_nodes: int = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_N_NODES", -1, int)   # <= 0: auto (constant spacing)
+        default_factory=env_default("GB_LOOKUP_N_NODES")   # <= 0: auto (constant spacing)
     )
-    lookup_k_coarse: bool = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_K_COARSE", True, bool)
-    )
+    lookup_k_coarse: bool = dataclasses.field(default_factory=env_default("GB_LOOKUP_K_COARSE"))
     # likelihood="lookup" only: also WRITE the lookup template on fills (adds /
     # removals / the engine's templates), so every GB template the fit writes
     # into the residual is the model the likelihood scores. Default on (Mike
     # 2026-10-24: no chunked-het per-row scoring or fills anywhere). GBGPU >=
     # f97aadc.
-    lookup_fill: bool = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_FILL", True, bool)
-    )
+    lookup_fill: bool = dataclasses.field(default_factory=env_default("GB_LOOKUP_FILL"))
     # NOTE: no __post_init__ here — Setup.__init__ re-runs this dataclass's
     # __init__ on the (non-dataclass) GBSetup instance, which cannot resolve
     # dataclass hooks. Value validation happens in prepare_branch_settings.
@@ -625,18 +566,10 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
     # foreground-free band restriction; env-backed so MIN_FREQ/MAX_FREQ
     # widen the data band (they were plain defaults before, which silently
     # ignored the env vars while the GB band guard told users to set them)
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 6e-3, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float)
-    )
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_gb_no_fg/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "gb_no_fg_test_2")
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 6e-3))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_gb_no_fg/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "gb_no_fg_test_2"))
     source_types: typing.Tuple[str, ...] = ("GB",)
     # None -> auto at build: [Soms_d, Sa_a] fit to the mojito NOISE brick's
     # tabulated estimates when available (mojito data mode; see
@@ -1030,7 +963,7 @@ class GBNoForegroundGlobalFit(EreborFit):
         # the debug values seed the environment exactly like the legacy file.
         debug = knobs.pop("debug", None)
         if debug is None:
-            debug = env_resolve("GB_DEBUG", False, bool)
+            debug = env_resolve("GB_DEBUG", False, cast=bool)
         if debug:
             for _knob, _debug_val in _DEBUG_ENV_PRESET.items():
                 os.environ.setdefault(_knob, _debug_val)
@@ -1049,15 +982,15 @@ class GBNoForegroundGlobalFit(EreborFit):
         Explicit env values still win, mirroring the setdefault semantics.
         """
         os.environ.setdefault("GB_DEBUG", "1")
-        self.general.tobs_target = env_resolve("TOBS_TARGET", 3 * 86400.0, float)
-        self.general.nwalkers = env_resolve("NWALKERS", 3, int)
-        self.gb.ntemps = env_resolve("GB_NTEMPS", 2, int)
-        self.general.num_iterations = env_resolve("NUM_ITERATIONS", 4, int)
-        self.gb.nt_sub = env_resolve("CHUNKED_NT_SUB", 64, int)
-        self.gb.n_pad = env_resolve("CHUNKED_N_PAD", 8, int)
-        self.gb.n_sparse = env_resolve("CHUNKED_N_SPARSE", 64, int)
-        self.gb.n_cp_sig = env_resolve("CHUNKED_N_CP_SIG", 16, int)
-        self.gb.n_cp_orbit = env_resolve("CHUNKED_N_CP_ORBIT", 16, int)
+        self.general.tobs_target = env_resolve("TOBS_TARGET", 3 * 86400.0)
+        self.general.nwalkers = env_resolve("NWALKERS", 3)
+        self.gb.ntemps = env_resolve("GB_NTEMPS", 2)
+        self.general.num_iterations = env_resolve("NUM_ITERATIONS", 4)
+        self.gb.nt_sub = env_resolve("CHUNKED_NT_SUB", 64)
+        self.gb.n_pad = env_resolve("CHUNKED_N_PAD", 8)
+        self.gb.n_sparse = env_resolve("CHUNKED_N_SPARSE", 64)
+        self.gb.n_cp_sig = env_resolve("CHUNKED_N_CP_SIG", 16)
+        self.gb.n_cp_orbit = env_resolve("CHUNKED_N_CP_ORBIT", 16)
         self.debug = True
 
     def apply_overrides(self, overrides: dict) -> None:
@@ -1220,7 +1153,7 @@ class GBNoForegroundGlobalFit(EreborFit):
         # GB_DOMAIN=fd switches the run basis to the frequency domain (same
         # band restriction); the object-level swap (fit.general.domain_settings
         # = FDSettings.make_factory(...)) is the primary interface.
-        if env_resolve("GB_DOMAIN", "wdm", str).lower() == "fd":
+        if env_resolve("GB_DOMAIN").lower() == "fd":
             return FDSettings.make_factory(min_freq=gs.min_freq, max_freq=gs.max_freq)
         return super().make_domain_settings(gs, Nf, Nt, wavelet_duration, edge_crop)
 
@@ -1518,7 +1451,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
             # INTO the edge layers, so it must be subtracted too or it leaves
             # residual pinned at the first/last active layer. GB_SUBTRACT_
             # BUFFER_LAYERS (default 8) sets the buffer in layers.
-            _buffer_hz = int(os.environ.get("GB_SUBTRACT_BUFFER_LAYERS", "8")) * layer_df
+            _buffer_hz = int(read_env("GB_SUBTRACT_BUFFER_LAYERS")) * layer_df
             _window_hz = max(
                 _band_lims[0] - float(general_info.min_freq),
                 float(general_info.max_freq) - _band_lims[1],
@@ -1590,7 +1523,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
                 # convention check). With N sources the start logL offset
                 # accumulates over ~8*N dims, so it is only ~0 when this is
                 # 0/near-0.
-                _start_factor = float(os.environ.get("GB_START_FACTOR", "1e-4"))
+                _start_factor = float(read_env("GB_START_FACTOR"))
                 logger.info(
                     "GB true-point start: GB_START_FACTOR=%g (multiplicative "
                     "x*(1 + factor*randn) scatter; 0 = exact truth).",

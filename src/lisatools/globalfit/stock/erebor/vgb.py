@@ -52,6 +52,7 @@ from lisatools.utils.constants import YRSID_SI
 from ...engine import GeneralSetup, Settings
 from ...recipe import MOJITO_REFERENCE_TIME, gb_catalogue_to_sampling_basis
 from ..base import env_default, env_is_set, env_resolve
+from ....utils.env_register import read_env
 
 
 def _vgb_sighet_inmodel_default() -> bool:
@@ -62,8 +63,8 @@ def _vgb_sighet_inmodel_default() -> bool:
     vs sig-het VGB discriminator never actually ran. Module-level named
     function: the pre-build fit must pickle/deepcopy."""
     if env_is_set("VGB_SIGHET_INMODEL"):
-        return env_resolve("VGB_SIGHET_INMODEL", True, bool)
-    return env_resolve("GB_SIGHET_INMODEL", True, bool)
+        return env_resolve("VGB_SIGHET_INMODEL")
+    return env_resolve("GB_SIGHET_INMODEL")
 from .common import tdi_generation_info
 from .gb import GBSettings, GBSetup
 from .transforms import make_gb_transform_container
@@ -137,7 +138,7 @@ def _vgb_ndim_default() -> int:
     named function: the pre-build fit must pickle/deepcopy)."""
     return (
         len(VGB_SAMPLED_BASIS_CHIRP)
-        if env_resolve("VGB_CHIRP_MASS_BASIS", True, bool)
+        if env_resolve("VGB_CHIRP_MASS_BASIS")
         else len(VGB_SAMPLED_BASIS_DIST)
     )
 
@@ -247,7 +248,7 @@ def vgb_preset_band_edges(
     if amps is not None:
         amps = np.asarray(amps, dtype=float).ravel()[order]
     if sep_factor is None:
-        sep_factor = float(os.environ.get("GB_ORTHO_SEP_FACTOR", "1.0"))
+        sep_factor = float(read_env("GB_ORTHO_SEP_FACTOR"))
     sep_factor = float(sep_factor)
     Tobs = float(Tobs)
     df = 1.0 / Tobs
@@ -602,7 +603,7 @@ class VGBSettings(GBSettings):
     # prepare_vgb_branch re-resolves it from the active basis either way.
     ndim: int = dataclasses.field(default_factory=_vgb_ndim_default)
     # VGB's own tempering ladder size (overrides the GB default)
-    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS", 8, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS"))
     # LEAF-CAP CELL GRID: ALWAYS 1 for VGB, never the inherited GB value.
     # The cap grid subdivides bands so RJ births cannot stack sources inside
     # one posterior-width cell -- but this branch is FIXED-DIMENSIONAL
@@ -635,9 +636,7 @@ class VGBSettings(GBSettings):
     # inherited ``dist_lims`` (kpc) and ``fdot_astro_ratio_max``
     # (U[-max, max] on r). VGB_SAMPLE_DISTANCE=0 reverts to the (lnA, fdot)
     # basis.
-    sample_distance: bool = dataclasses.field(
-        default_factory=env_default("VGB_SAMPLE_DISTANCE", True, bool)
-    )
+    sample_distance: bool = dataclasses.field(default_factory=env_default("VGB_SAMPLE_DISTANCE"))
     # OPT-IN 6-dim chirp-mass basis (VGB_SAMPLED_BASIS_CHIRP; 2026-08-14
     # ruling, planned for the 6-MONTH run only): Mc moves from the per-leaf
     # fills to the sampled side, fdot stays DERIVED as
@@ -647,9 +646,7 @@ class VGBSettings(GBSettings):
     # guard in run.py) and points at
     # scripts/fstat_proposal/migrate_vgb_chirp_basis.py. Requires
     # sample_distance.
-    chirp_mass_basis: bool = dataclasses.field(
-        default_factory=env_default("VGB_CHIRP_MASS_BASIS", True, bool)
-    )
+    chirp_mass_basis: bool = dataclasses.field(default_factory=env_default("VGB_CHIRP_MASS_BASIS"))
     # Chirp-basis only: fdot_astro_ratio walker-init width as a FRACTION of
     # the ratio prior half-width (fdot_astro_ratio_max). The catalogue ratio
     # truth is exactly 0, so the sprint-wide MULTIPLICATIVE start scatter
@@ -660,9 +657,7 @@ class VGBSettings(GBSettings):
     # fdot_astro_ratio_max * randn`` (documented exception to the
     # multiplicative ruling for exactly-zero truths; START_FACTOR=0 still
     # gives the exact truth-null start).
-    ratio_init_width: float = dataclasses.field(
-        default_factory=env_default("VGB_RATIO_INIT_WIDTH", 0.02, float)
-    )
+    ratio_init_width: float = dataclasses.field(default_factory=env_default("VGB_RATIO_INIT_WIDTH"))
     # {sampled-column index: additive width} consumed by run.py's generic
     # injection seeding (``x = truth + factor * width * randn`` for these
     # columns instead of the multiplicative form); resolved from
@@ -676,22 +671,14 @@ class VGBSettings(GBSettings):
     # count is a COST knob, not a bias knob -- raise it freely (e.g. to
     # amortize the sig-het per-block reference build across many repeats,
     # as the GB branch does).
-    num_repeat_proposals: int = dataclasses.field(
-        default_factory=env_default("VGB_NUM_REPEAT_PROPOSALS", 1, int)
-    )
+    num_repeat_proposals: int = dataclasses.field(default_factory=env_default("VGB_NUM_REPEAT_PROPOSALS"))
     # chunked-het kernel sizes (WDM likelihood): shared CHUNKED_* env knobs,
     # same validated defaults as the GB branch.
-    nt_sub: int = dataclasses.field(default_factory=env_default("CHUNKED_NT_SUB", 256, int))
-    n_pad: int = dataclasses.field(default_factory=env_default("CHUNKED_N_PAD", 32, int))
-    n_sparse: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_SPARSE", 256, int)
-    )
-    n_cp_sig: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_CP_SIG", 48, int)
-    )
-    n_cp_orbit: int = dataclasses.field(
-        default_factory=env_default("CHUNKED_N_CP_ORBIT", 32, int)
-    )
+    nt_sub: int = dataclasses.field(default_factory=env_default("CHUNKED_NT_SUB"))
+    n_pad: int = dataclasses.field(default_factory=env_default("CHUNKED_N_PAD"))
+    n_sparse: int = dataclasses.field(default_factory=env_default("CHUNKED_N_SPARSE"))
+    n_cp_sig: int = dataclasses.field(default_factory=env_default("CHUNKED_N_CP_SIG"))
+    n_cp_orbit: int = dataclasses.field(default_factory=env_default("CHUNKED_N_CP_ORBIT"))
     # Signal-heterodyne in-model likelihood: same three knobs (and the same
     # GB_SIGHET_* / SIGHET_* env names) as the GB branch, so the two branches
     # switch engines identically. Duplicated here rather than inherited
@@ -708,56 +695,40 @@ class VGBSettings(GBSettings):
         # GB_SIGHET_INMODEL (shared, flips both branches) > True.
         default_factory=_vgb_sighet_inmodel_default
     )
-    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", None, int)
-    )
-    sighet_n_sparse_fd: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)
-    )
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(default_factory=env_default("SIGHET_NT_LAYER"))
+    sighet_n_sparse_fd: int = dataclasses.field(default_factory=env_default("SIGHET_N_SPARSE_FD"))
     # Heterodyne-ratio magnitude clip; 0 = disabled (the kernel's FLOOR_EPS
     # guards the divide-by-small). A positive value silently saturates any
     # candidate whose amplitude ratio vs the fixed reference exceeds it —
     # diagnostic only, never for sampling runs.
-    sighet_max_r: float = dataclasses.field(
-        default_factory=env_default("SIGHET_MAX_R", 0.0, float)
-    )
+    sighet_max_r: float = dataclasses.field(default_factory=env_default("SIGHET_MAX_R"))
     # Control-point count for the sig-het spline waveform build (shared
     # machinery with chunked-het's N_cp_sig splines). -1 = AUTO (one node
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
-    sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", 256, int)
-    )
+    sighet_n_cp: int = dataclasses.field(default_factory=env_default("SIGHET_N_CP"))
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
     # exact build); >0 = fixed node count; -1 = ADAPTIVE from the batch's
     # predicted displacement (prototype-calibrated policy, clip [8, 64]).
-    sighet_v3_nodes: int = dataclasses.field(
-        default_factory=env_default("SIGHET_V3_NODES", 64, int)
-    )
+    sighet_v3_nodes: int = dataclasses.field(default_factory=env_default("SIGHET_V3_NODES"))
     # Signal-het V4: the fitted ratio is resampled onto ``sighet_v4_knots``
     # FIXED, candidate-independent knots as linear complex values before the
     # pixel-time evaluation -- the representation that makes the fold a fixed
     # linear operator.  0 = off (v3/v2 path).  128 is the measured-converged
     # value; 64 is lossy, 256 buys nothing.  Requires sighet_v3_nodes > 0
     # (v4 reuses the v3 node fit).
-    sighet_v4_knots: int = dataclasses.field(
-        default_factory=env_default("SIGHET_V4_KNOTS", 128, int)
-    )
+    sighet_v4_knots: int = dataclasses.field(default_factory=env_default("SIGHET_V4_KNOTS"))
     # V4 evaluation mode: 0 = cooperative fixed-knot spline solve (PCR on
     # GPU); >0 = precomputed cardinal weights with this half-band -- no
     # solve, no block syncs, ~18 KB less shared memory.  Banded and PCR agree
     # to 1e-11 relative at half-band 16 and banded is never slower.
-    sighet_v4_band: int = dataclasses.field(
-        default_factory=env_default("SIGHET_V4_BAND", 16, int)
-    )
+    sighet_v4_band: int = dataclasses.field(default_factory=env_default("SIGHET_V4_BAND"))
     # V5 kernel (scratch-eliminated v4; bit-identical, 5x occupancy).
     # Default ON per the 1fd83b1 ruling ("both blocks") -- the field was
     # MISSING here until 2026-08-12 smoke 2 showed the VGB comp silently
     # building v4-only (scorer line "v5=0"). Shared env, like the GB block.
-    sighet_v5: int = dataclasses.field(
-        default_factory=env_default("SIGHET_V5", 1, int)
-    )
+    sighet_v5: int = dataclasses.field(default_factory=env_default("SIGHET_V5"))
     # Sig-het REFERENCE-BUILD Tukey alpha, pinned EXPLICITLY -- the same
     # field, env name and default as the GB block (pinned-alpha ruling
     # 2026-08-19). MISSING here until 2026-09-17: the VGB wiring then
@@ -768,9 +739,7 @@ class VGBSettings(GBSettings):
     # only warns). The likely source of the [GB_CELL_LL] growth that had
     # VGB_SIGHET_INMODEL pinned to 0. Both branches now build through
     # ``erebor.gb.build_sighet_engine``, which takes every knob from here.
-    sighet_tukey_alpha: float = dataclasses.field(
-        default_factory=env_default("SIGHET_TUKEY_ALPHA", 0.01, float)
-    )
+    sighet_tukey_alpha: float = dataclasses.field(default_factory=env_default("SIGHET_TUKEY_ALPHA"))
     # Same fields, env names and defaults as the GB block.
     # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
     # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
@@ -779,48 +748,32 @@ class VGBSettings(GBSettings):
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
-    sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
-    )
+    sighet_ref_build: str = dataclasses.field(default_factory=env_default("SIGHET_REF_BUILD"))
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
     # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
-    sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
-    )
+    sighet_anchor_engine: str = dataclasses.field(default_factory=env_default("SIGHET_ANCHOR_ENGINE"))
     # Information matrix of the in-model proposal ("lookup" needs
     # sighet_ref_build="lookup"). Env: SIGHET_INFOMAT_ENGINE, shared with GB.
-    sighet_infomat_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
-    )
+    sighet_infomat_engine: str = dataclasses.field(default_factory=env_default("SIGHET_INFOMAT_ENGINE"))
     # The GB lookup table (one table serves both branches: it depends only on the
     # layer duration) -- the GB block's env names, shared like the sighet_* knobs.
-    lookup_table_path: str = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_TABLE_PATH", "", str)
-    )
-    lookup_table_dir: str = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_TABLE_DIR", "", str)
-    )
+    lookup_table_path: str = dataclasses.field(default_factory=env_default("GB_LOOKUP_TABLE_PATH"))
+    lookup_table_dir: str = dataclasses.field(default_factory=env_default("GB_LOOKUP_TABLE_DIR"))
     lookup_n_nodes: int = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_N_NODES", -1, int)   # <= 0: auto
+        default_factory=env_default("GB_LOOKUP_N_NODES")   # <= 0: auto
     )
-    lookup_k_coarse: bool = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_K_COARSE", True, bool)
-    )
+    lookup_k_coarse: bool = dataclasses.field(default_factory=env_default("GB_LOOKUP_K_COARSE"))
     # Per-row VGB likelihood of the chunked delegate (every score outside an
     # in-model block; VGB has no RJ leg): "chunked" or "lookup" -- GBGPU's fused
     # lookup scorer (GBLookupWDMComputations, built by erebor.gb.build_gb_wdm_comp
     # for both branches). The GB block's env name, shared like the lookup_*
     # fields: GB_LIKELIHOOD.
-    likelihood: str = dataclasses.field(
-        default_factory=env_default("GB_LIKELIHOOD", "lookup", str)
-    )
-    lookup_fill: bool = dataclasses.field(
-        default_factory=env_default("GB_LOOKUP_FILL", True, bool)
-    )
+    likelihood: str = dataclasses.field(default_factory=env_default("GB_LIKELIHOOD"))
+    lookup_fill: bool = dataclasses.field(default_factory=env_default("GB_LOOKUP_FILL"))
     # Which table of verification binaries: "auto" takes the mojito table where it is
     # found and the public one otherwise. See :func:`load_vgb_table`. Env: VGB_TABLE.
-    table: str = dataclasses.field(default_factory=env_default("VGB_TABLE", "auto", str))
+    table: str = dataclasses.field(default_factory=env_default("VGB_TABLE"))
     # {"source", "names"} of the table in use (resolved at prep). The store records it.
     table_record: typing.Optional[dict] = None
     # (nleaves, len(fixed basis)) per-leaf fixed values in SAMPLING units
@@ -833,9 +786,7 @@ class VGBSettings(GBSettings):
     # branch (GBSetup.init_band_structure) for ease; this knob coarsens them
     # to L layers per band. Only bands that actually contain VGB leaves do
     # any work (the band sorter holds real leaves only).
-    band_layers: int = dataclasses.field(
-        default_factory=env_default("VGB_BAND_LAYERS", 8, int)
-    )
+    band_layers: int = dataclasses.field(default_factory=env_default("VGB_BAND_LAYERS"))
     # Band-edge mode overrides: VGB reads its OWN env knobs (VGB_BAND_*)
     # so flipping the GB branch to variable-width bands
     # (GB_BAND_EDGES_MODE=get_n) does NOT silently move the VGB band grid
@@ -848,31 +799,21 @@ class VGBSettings(GBSettings):
     # bands between them, every window in ONE stride-2 unit. Fresh VGB
     # storage required (the band-grid resume guard refuses a changed
     # grid by design).
-    band_edges_mode: str = dataclasses.field(
-        default_factory=env_default("VGB_BAND_EDGES_MODE", "uniform", str)
-    )
+    band_edges_mode: str = dataclasses.field(default_factory=env_default("VGB_BAND_EDGES_MODE"))
     # "preset" mode knobs. Width cap (WDM layers) for windows AND fillers:
     # the sub-band buffer slab extent (band_slab_Nf) is ONE scalar sized by
     # the widest band in the grid, so an uncapped band inflates every
     # slot's slab memory and per-cell likelihood cost.
-    preset_width_cap_layers: float = dataclasses.field(
-        default_factory=env_default("VGB_PRESET_WIDTH_CAP_LAYERS", 8.0, float)
-    )
+    preset_width_cap_layers: float = dataclasses.field(default_factory=env_default("VGB_PRESET_WIDTH_CAP_LAYERS"))
     # Multiplier on each source's own FD half-support (get_N(A,f)/Tobs)
     # when deciding window membership and extent.
-    preset_support_margin: float = dataclasses.field(
-        default_factory=env_default("VGB_PRESET_SUPPORT_MARGIN", 1.0, float)
-    )
-    band_target_count: int = dataclasses.field(
-        default_factory=env_default("VGB_BAND_TARGET_COUNT", 0, int)
-    )
+    preset_support_margin: float = dataclasses.field(default_factory=env_default("VGB_PRESET_SUPPORT_MARGIN"))
+    band_target_count: int = dataclasses.field(default_factory=env_default("VGB_BAND_TARGET_COUNT"))
     # DEPRECATED like the GB field (2026-08-15 width ruling: get_n bands
     # are sized by 2*get_N(f_max_band)/Tobs); 1.0 = the legacy default,
     # ignored without a warning; any other value is warned about and
     # ignored by the builder.
-    band_min_layers: float = dataclasses.field(
-        default_factory=env_default("VGB_BAND_MIN_LAYERS", 1.0, float)
-    )
+    band_min_layers: float = dataclasses.field(default_factory=env_default("VGB_BAND_MIN_LAYERS"))
 
 
 class VGBSetup(GBSetup, Citable):
@@ -1054,7 +995,7 @@ class VGBSetup(GBSetup, Citable):
         # SHARED GB_BAND_UNIT_STRIDE env, so a GB-side stride experiment
         # (e.g. 9) would silently drag VGB along; pin 2 here unless the
         # user explicitly set the per-branch knob.
-        if os.environ.get("VGB_BAND_UNIT_STRIDE") is None:
+        if read_env("VGB_BAND_UNIT_STRIDE") is None:
             if int(getattr(self, "band_unit_stride", 2)) != 2:
                 self.logger.info(
                     "VGB preset band mode: band_unit_stride %s -> 2 (the "

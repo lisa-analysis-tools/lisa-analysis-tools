@@ -217,6 +217,21 @@
     Recipe
     Stage
     branch_view
+[experimental] lisatools.globalfit.api
+    BranchDeclaration
+    CONTRACT_VERSION
+    Containers
+    EveryRankMove
+    Model
+    MoveEntry
+    MoveFunction
+    Prior
+    RULES
+    Residual
+    RuntimeMove
+    SignalGen
+    State
+    Template
 [experimental] lisatools.globalfit.hdfbackend
     EMRIHDFBackend
     ExternalBlockHDFBackend
@@ -244,6 +259,13 @@
     noise_sgwb_lite
     vgb
     vgb_lite
+[experimental] lisatools.testing
+    ContractError
+    Finding
+    Report
+    check_branch
+    check_move
+    check_signal_gen
 [experimental] lisatools.globalfit.stock.base.StockGlobalFit
     add_block
     add_branch

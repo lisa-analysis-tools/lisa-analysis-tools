@@ -110,35 +110,27 @@ class BlankGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 256
     nt: typing.Optional[int] = 256
-    min_freq: typing.Optional[float] = dataclasses.field(default_factory=env_default("MIN_FREQ", None, float))
-    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
+    min_freq: typing.Optional[float] = dataclasses.field(default_factory=env_default("MIN_FREQ", None))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     window_taper_wavelets: int = dataclasses.field(  # > 0 would replace the alpha
-        default_factory=env_default("WINDOW_TAPER_WAVELETS", 0, int)
+        default_factory=env_default("WINDOW_TAPER_WAVELETS", 0)
     )
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
-    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
+    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS"))
     # blank intentionally keeps a REAL engine ladder: simple-API branches
     # (fit.add_branch) have no module sub-states and temper on the engine's
     # eryn ladder, so NTEMPS stays meaningful here (unlike stock variants,
     # where general.ntemps is retired to 1 and branches temper internally).
-    ntemps: int = dataclasses.field(default_factory=env_default("NTEMPS", 2, int))
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_blank/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "blank_fit")
-    )
+    ntemps: int = dataclasses.field(default_factory=env_default("NTEMPS", 2))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_blank/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "blank_fit"))
     source_types: typing.Tuple[str, ...] = ()  # no external source loading
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "synthetic", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE", "synthetic"))
     # Zero-noise data by default (the residual starts at exactly 0);
     # include_noise=True draws a synthetic realization from fixed_psd_params.
-    include_noise: bool = dataclasses.field(
-        default_factory=env_default("INCLUDE_NOISE", False, bool)
-    )
-    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED", 0, int))
+    include_noise: bool = dataclasses.field(default_factory=env_default("INCLUDE_NOISE"))
+    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED"))
     t_start: float = 0.0
     # Fixed PSD (no psd branch): the sensitivity is built from these levels
     # and the likelihood is the plain residual inner product. Used for the

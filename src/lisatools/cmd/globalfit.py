@@ -26,6 +26,8 @@ import subprocess
 import sys
 from typing import Dict, List, Optional
 
+from lisatools.utils.env_register import read_env
+
 #: The launchers are in the repository, not in the installed package.
 LAUNCHERS = pathlib.Path(__file__).resolve().parents[3] / "scripts" / "flagship"
 _EXPORT = re.compile(r"export ([A-Z][A-Z0-9_]*)=")
@@ -80,7 +82,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                          f"{options.run}.sh, because only that makes the warm start and checks the "
                          "data and the allocation; with --print-recipe or --describe, this "
                          "command shows the run")
-        if env.get("GF_SEED_STORE") and not env.get("PSD_START_PARAMS"):
+        if read_env("GF_SEED_STORE", env=env) and not read_env("PSD_START_PARAMS", env=env):
             print("lisatools_globalfit: the launcher takes PSD_START_PARAMS from the store of the "
                   "previous run, which is not read here. Without it, the recipe has noise stages "
                   "that the run does not have. Set it to see the recipe of the run.",

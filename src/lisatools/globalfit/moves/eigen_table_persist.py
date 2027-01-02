@@ -50,6 +50,7 @@ import time
 import numpy as np
 
 from .eigen_refresh import logger
+from ...utils.env_register import read_env
 
 __all__ = [
     "SIDECAR_SUFFIX",
@@ -98,7 +99,7 @@ def persist_enabled():
         bool: ``False`` for ``0`` / ``false`` / ``no`` / ``off``
         (case-insensitive), else ``True`` (unset in the launchers: on).
     """
-    val = os.environ.get("EIGEN_TABLES_PERSIST", "1")
+    val = read_env("EIGEN_TABLES_PERSIST")
     return str(val).strip().lower() not in ("0", "false", "no", "off")
 
 
