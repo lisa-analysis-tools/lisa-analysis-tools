@@ -16,7 +16,7 @@ The 9-month and 12-month production runs build the ``all_sources`` variant
 (:mod:`lisatools.globalfit.stock.erebor.variants.all_sources`): the driver
 ``scripts/fstat_proposal/run_combined_staged.py`` clones
 ``erebor.all_sources(nwalkers=4)``, replaces its recipe with the staged search + PE
-recipe, then calls ``fit.build()`` and ``fit.run(comm)``. The moves are on
+recipe, then calls ``fit.build()`` and ``fit.run(comm)``. The operators are on
 :doc:`globalfitmoves`; the rank layout, checkpoints, telemetry and priors on
 :doc:`globalfit_internals`; the warm starts on :doc:`globalfitwarmstart`; the
 monitor page on :doc:`globalfitmonitor`.
@@ -46,10 +46,10 @@ holds one and drives the sampler.
     :show-inheritance:
     :exclude-members: gpu_assignments
 
-Recipes — stages and moves
-+++++++++++++++++++++++++++++
+Recipes — stages and operators
+++++++++++++++++++++++++++++++++
 
-The recipe is a plan, not just a move stack: it is handed to the sampler as its
+The recipe is a plan, not just a stack of operators: it is handed to the sampler as its
 stopping function and consulted every iteration, so a completed stage can
 reconfigure the *live* sampler for the next one (the in-run search → PE
 hand-off).
@@ -57,7 +57,7 @@ hand-off).
 .. automodule:: lisatools.globalfit.recipe
     :members:
     :show-inheritance:
-    :exclude-members: subtract_initial_signal, apply_shutoff_floor_to_state, build_psd_moves, GBWaveformDict, GBMoveBuilder, VGBMoveBuilder, PSDMoveBuilder
+    :exclude-members: subtract_initial_signal, apply_shutoff_floor_to_state, build_psd_moves, GBWaveformDict, GBMoveBuilder, VGBMoveBuilder, PSDMoveBuilder, add_move, pop_move, get_move, move_names, list_moves, set_move_debug, stock_moves
 
 Search legs
 +++++++++++++++++++++++

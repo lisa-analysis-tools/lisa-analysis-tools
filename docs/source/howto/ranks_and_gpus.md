@@ -1,6 +1,6 @@
-# Ranks and GPUs in a proposal
+# Ranks and GPUs in an operator
 
-This page is for someone writing a move. It says which walkers your code sees,
+This page is for someone writing an operator. It says which walkers your code sees,
 which GPU it runs on, and how to make it run on every rank. To launch a job, see
 [Run on a cluster](run_on_a_cluster.md).
 
@@ -11,7 +11,7 @@ The global fit is experimental, and so is the interface on this page.
 | You write | It runs on | It sees |
 |---|---|---|
 | a function `fn(model, state)` | the head rank only | the residuals of the head's walkers; the parameters of all walkers |
-| a move built on `WalkerFanoutMixin` | every compute rank | on each rank, the residuals and parameters of that rank's walkers |
+| an operator built on `WalkerFanoutMixin` | every compute rank | on each rank, the residuals and parameters of that rank's walkers |
 
 In a single process (a laptop, or `fit.sample()`) one rank holds every walker, so
 both see everything. The difference only appears under `mpiexec`.
@@ -32,7 +32,7 @@ rank 5   MONITOR                    builds the monitor page (split off before th
 Residuals are large, so they never leave their rank. Parameters are small, so the
 head sends them out and collects them again.
 
-## What happens in one proposal
+## What happens in one call of `propose`
 
 ```
             head                                compute ranks
@@ -49,10 +49,10 @@ head sends them out and collects them again.
 `propose` belongs to `WalkerFanoutMixin`. You write `propose_local`. With one
 compute rank, `propose` simply calls `propose_local` on the whole state.
 
-A function move skips all of this: it is called once, on the head. It changes the
-head's walkers and no others. The run logs a warning that names every such move.
+A function operator skips all of this: it is called once, on the head. It changes the
+head's walkers and no others. The run logs a warning that names every such operator.
 
-## The same move in three shapes
+## The same operator in three shapes
 
 ```
 one process           4 walkers on 1 rank     propose_local sees 4 walkers
@@ -64,26 +64,26 @@ So never assume the number of walkers. Read it from the state you are handed.
 Two less common shapes exist: one rank that owns several GPUs, and several ranks
 that share the same walkers. Both are described in the launch guide.
 
-## A move that runs on every rank
+## An operator that runs on every rank
 
 ```python
 import numpy as np
 from eryn.moves import Move as ErynMove
-from lisatools.globalfit import Move
-from lisatools.globalfit.moves.globalfitmove import GlobalFitMove
+from lisatools.globalfit import Operator
+from lisatools.globalfit.moves import GlobalFitOperator
 from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
 from lisatools.globalfit.state import GFState
 
 
-class MyRuntimeMove(WalkerFanoutMixin, GlobalFitMove, ErynMove):
+class MyRuntimeOperator(WalkerFanoutMixin, GlobalFitOperator, ErynMove):
     def __init__(self, ctx, branch):
-        GlobalFitMove.__init__(self, name="my_move")
+        GlobalFitOperator.__init__(self, name="my_operator")
         ErynMove.__init__(self)
         self.branch = branch
         self.accepted = np.zeros((ctx.ntemps, ctx.nwalkers))
 
     def fanout_temperature_controls(self):
-        return []                                 # this move has no temperature ladder
+        return []                                 # this one has no temperature ladder
 
     def propose_local(self, model, state):
         aca = model.analysis_container_arr        # this rank's residuals
@@ -96,21 +96,22 @@ class MyRuntimeMove(WalkerFanoutMixin, GlobalFitMove, ErynMove):
         return new, accepted
 
 
-class MyMove(Move):
+class MyOperator(Operator):
     def setup(self, ctx):                         # runs once, on every rank
-        runtime = MyRuntimeMove(ctx, self.branch)
-        runtime.fanout_branches = [self.branch]   # the branches this move reads or writes
+        runtime = MyRuntimeOperator(ctx, self.branch)
+        runtime.fanout_branches = [self.branch]   # the branches it reads or writes
         runtime.install_walker_fanout(ctx.curr)
         return runtime
 
 
-fit.add_branch("mine", ndim=2, priors=..., moves=[MyMove("my_move", branch="mine")])
+fit.add_branch("mine", ndim=2, priors=...,
+               operators=[MyOperator("my_operator", branch="mine")])
 ```
 
 On a GPU, `aca.likelihood()` returns a device array. Convert it with
 `lisatools.utils.utility.asnumpy` before storing it in the state.
 
-If your move changes a branch that has its own temperature ladder, it must also keep
+If your operator changes a branch that has its own temperature ladder, it must also keep
 the cold row of the ladder and the main state equal (`_sync_cold_row`).
 
 ## I want to ...
@@ -129,8 +130,8 @@ the cold row of the ladder and the main state equal (`_sync_cold_row`).
 
 1. Do heavy construction in `setup`, which runs once. `propose` runs every iteration.
 2. Choose the backend when you build an object, never in a call.
-3. Do not keep `numpy` or `cupy` as an attribute. The move would no longer pickle.
-4. Never use `MPI.COMM_WORLD` inside a move. The saver and the monitor are in it, and
+3. Do not keep `numpy` or `cupy` as an attribute. The operator would no longer pickle.
+4. Never use `MPI.COMM_WORLD` inside an operator. The saver and the monitor are in it, and
    they will not answer.
 5. Leave each residual consistent with the parameters you return.
 6. Do not override `propose` in a class that uses `WalkerFanoutMixin`. With several
@@ -146,7 +147,7 @@ different shapes statistically, not number by number.
 ## Try it without MPI
 
 `FakeWorld` runs each rank as a thread in one Python process, which is enough to check
-that a move works in every shape:
+that an operator works in every shape:
 
 ```python
 from lisatools.globalfit.communication.fakecomm import FakeWorld

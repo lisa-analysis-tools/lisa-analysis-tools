@@ -197,7 +197,7 @@ Look at these things, in this order:
 6. **Warnings:** `grep -hE "WARNING|ERROR" my_run/*_artifacts/*.log | cut -d" " -f4- | sort | uniq -c | sort -n | tail`
 
 [A run to read](../concepts/how_the_global_fit_works.md#a-run-to-read) explains the lines of the log. With
-`GF_MOVE_TIMING=1` the screen output also has the time of every move.
+`GF_MOVE_TIMING=1` the screen output also has the time of every operator.
 
 ## 4. While it runs
 
@@ -292,7 +292,7 @@ open an [issue](https://github.com/lisa-analysis-tools/lisa-analysis-tools/issue
 
 ## More
 
-- [Ranks and GPUs in a proposal](ranks_and_gpus.md): for somebody who writes a move.
+- [Ranks and GPUs in an operator](ranks_and_gpus.md): for somebody who writes an operator.
 - [Launching the global fit](../devguides/global-fit-launch.md): every switch, for developers.
 - `scripts/flagship` in the source code has the launch scripts of the developers' long runs. They are made for one
   cluster and one set of simulated data, with some hundred settings, and are not meant as an example.

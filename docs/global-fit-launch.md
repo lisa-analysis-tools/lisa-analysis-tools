@@ -12,7 +12,7 @@ Cluster validation runbook: [`docs/multirank-cluster-gates.md`](https://github.c
 Each MPI rank owns a **walker block**: a fixed, equal-sized slice of the
 ensemble's walkers, its own `AnalysisContainerArray` (one device, by
 default), and — for every rank except the saver — a copy of the built recipe.
-Fan-out lives inside the moves: a move's `propose` slices the full state into
+Fan-out lives inside the operators: `propose` of an operator slices the full state into
 per-rank blocks, ships each block to its rank, and merges the replies back
 (`src/lisatools/globalfit/communication/`, `moves/walkerfanout.py`, the GB/VGB
 three-command protocol in `moves/gbspecialstretch.py`). With exactly one
@@ -321,9 +321,9 @@ Plan 3/4 fan-out mixins' module docstrings for the code-level detail.
   head's `globalfit_run.log` sees just the head block's births, not the
   whole ensemble's.
 
-## Debug-plot instrumentation (per-move residual tracing)
+## Debug-plot instrumentation (per-operator residual tracing)
 
-The GB special-stretch move and the source moves
+The GB special-stretch operator and the source operators
 (``ResidualAddOneRemoveOneMove`` — MBH phentax / EMRI / SOBBH) can dump
 per-step figures tracing the "remove source from the residual → sample →
 put it back" choreography. Output is a GB-style flip-book: one figure per
@@ -333,9 +333,9 @@ are fixed references and the residual column changes across frames, so
 flipping ``_f0`` / ``_f1`` / ``_f2`` animates the source leaving and
 re-entering the residual.
 
-Two ways to turn it on (precedence: move-spec > stage-spec > env):
+Two ways to turn it on (precedence: operator-spec > stage-spec > env):
 
-**Env, per branch** — the source moves self-activate from
+**Env, per branch** — the source operators self-activate from
 ``{BRANCH}_DEBUG`` (capitalised branch name):
 
 ```sh
@@ -348,17 +348,17 @@ Companion knobs (each prefixed by the branch): ``{B}_DEBUG_DIR``,
 uses the analogous ``GB_DEBUG`` / ``GB_DEBUG_DIR`` /
 ``GB_DEBUG_PLOT_WALKER`` / ``GB_DEBUG_PLOT_BAND``.
 
-**Move / stage level, in code** — via the recipe API (works for GB and the
-source moves uniformly, and is picklable):
+**Operator / stage level, in code** — via the recipe API (works for GB and the
+source operators uniformly, and is picklable):
 
 ```python
 fit = erebor.all_sources()
-fit.set_move_debug("emri_pe", plot_dir="./emri_dbg", every=5)  # one move
-fit.set_stage_debug("full_pe", plot_walker=2)                  # whole stage
-fit.set_move_debug("psd_pe", False)                            # force off
+fit.set_operator_debug("emri_pe", plot_dir="./emri_dbg", every=5)  # one operator
+fit.set_stage_debug("full_pe", plot_walker=2)                      # whole stage
+fit.set_operator_debug("psd_pe", False)                            # force off
 ```
-These set ``Move.debug`` / ``Stage.debug``, applied at
-materialization through ``GlobalFitMove.set_debug(...)`` (options:
+These set ``Operator.debug`` / ``Stage.debug``, applied at
+materialization through ``GlobalFitOperator.set_debug(...)`` (options:
 ``plot_dir``, ``plot_walker``, ``plot_leaf`` / ``plot_band``, ``every``).
 
 ## Notes

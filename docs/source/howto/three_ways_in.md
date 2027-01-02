@@ -10,10 +10,14 @@ The global fit is experimental, and this interface will change.
 |---|---|---|
 | 1. A basic branch | a function, called at every iteration | you want a source sampled, together with the others |
 | 2. The loop | the body of a `for` loop | you try things out, or your code wants to be in charge |
-| 3. A full move | a class with a setup step | it needs heavy preparation, settings, its own place in the order of the moves, or several GPUs |
+| 3. A full operator | a class with a setup step | it needs heavy preparation, settings, its own place in the order of the operators, or several GPUs |
 
 If you have a source but no sampler, you need none of them:
-[Add a source](add_a_source.md) works without a move.
+[Add a source](add_a_source.md) works without an operator of your own.
+
+An *operator* receives the state of the fit and the residuals, and generates the next state. A *move* is one
+proposal of a sampler inside it. (Before version 2.0.0b1 the operators were called moves. The old names, such as
+`fit.add_move` and `moves=`, still work.)
 
 ## The source and the sampler
 
@@ -95,18 +99,18 @@ happens when your code stops with an error. So the residual always matches the p
 from lisatools.globalfit.stock import erebor
 
 
-def make_fit(folder, moves):
+def make_fit(folder, operators):
     fit = erebor.blank(nwalkers=4, ntemps=1, min_freq=1e-3, file_store_dir=folder,
                        make_diagnostic_plots=False)
     fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
-                   injection=TRUTH[None, :], moves=moves)
+                   injection=TRUTH[None, :], operators=operators)
     fit.build()
     data = fit.general_info.input_data_residual_array     # all zero in a blank fit
     data.add_signal(line_template(*TRUTH).transform(data.settings))
     return fit
 
 
-fit = make_fit("way_1", moves=[metropolis])
+fit = make_fit("way_1", operators=[metropolis])
 for model, state in fit.sample(iterations=20):
     print(state.log_like[0])
 ```
@@ -116,14 +120,14 @@ log-likelihood from the residuals, and the log-prior from the priors of the bran
 
 ## Way 2: the loop
 
-The function is called in the loop, and the move does nothing.
+The function is called in the loop, and the operator does nothing.
 
 ```python
 def do_nothing(model, state):
     return state, None
 
 
-fit = make_fit("way_2", moves=[do_nothing])
+fit = make_fit("way_2", operators=[do_nothing])
 for model, state in fit.sample(iterations=20):
     metropolis(model, state)
 ```
@@ -131,24 +135,24 @@ for model, state in fit.sample(iterations=20):
 Each step is written to the file before your loop body runs. A change that you make there is
 written with the next step, and the change of the last round is not written.
 
-The line `moves=[do_nothing]` matters: a branch that was added without `moves` is sampled by
-the default move.
+The line `operators=[do_nothing]` matters: a branch that was added without `operators` is sampled by
+the default operator.
 
-## Way 3: a full move
+## Way 3: a full operator
 
-A full move has two parts. The entry in the recipe has a `setup`, which runs once when the run
+A full operator has two parts. The entry in the recipe has a `setup`, which runs once when the run
 is prepared. It returns the object whose `propose` runs at every iteration.
 
 ```python
 from eryn.moves import Move as ErynMove
-from lisatools.globalfit import Move
-from lisatools.globalfit.moves import GlobalFitMove
+from lisatools.globalfit import Operator
+from lisatools.globalfit.moves import GlobalFitOperator
 from lisatools.utils.utility import asnumpy
 
 
-class RunningMetropolis(GlobalFitMove, ErynMove):
+class RunningMetropolis(GlobalFitOperator, ErynMove):
     def __init__(self, repeats):
-        GlobalFitMove.__init__(self, name="metropolis")
+        GlobalFitOperator.__init__(self, name="metropolis")
         ErynMove.__init__(self)
         self.repeats = repeats
 
@@ -161,7 +165,7 @@ class RunningMetropolis(GlobalFitMove, ErynMove):
         return state, total
 
 
-class MetropolisMove(Move):
+class MetropolisOperator(Operator):
     def __init__(self, name, repeats, **kwargs):
         super().__init__(name, **kwargs)
         self.repeats = repeats
@@ -170,16 +174,17 @@ class MetropolisMove(Move):
         return RunningMetropolis(self.repeats)
 
 
-fit = make_fit("way_3", moves=[MetropolisMove("metropolis", repeats=3)])
+fit = make_fit("way_3", operators=[MetropolisOperator("metropolis", repeats=3)])
 for model, state in fit.sample(iterations=10):
     pass
-print(fit.list_moves())
+print(fit.list_operators())
 ```
 
 Here you update `state.log_like` yourself, as the last line of `propose` does. `state.log_prior`
-stays at zero unless you fill it too. `Move` also takes `every=5`, which runs the move at every
-fifth iteration, and a recipe can have several stages with different moves. [Ranks and GPUs in a proposal](ranks_and_gpus.md) shows a full move that
-runs on several GPUs. The view works there too, and serves the walkers of each rank.
+stays at zero unless you fill it too. `Operator` also takes `every=5`, which runs the operator at every
+fifth iteration, and a recipe can have several stages with different operators.
+[Ranks and GPUs in an operator](ranks_and_gpus.md) shows a full operator that runs on several GPUs. The view
+works there too, and serves the walkers of each rank.
 
 ## If your sampler is another package
 
@@ -187,7 +192,7 @@ It probably wants plain NumPy arrays. Ask for a copy, which is yours to keep and
 which is in the memory of the computer when the fit runs on a GPU:
 
 ```python
-run = make_fit("arrays", moves=[do_nothing]).prepare()
+run = make_fit("arrays", operators=[do_nothing]).prepare()
 view = branch_view(run.model, run.state, "line")
 
 with view.conditional_residual(0, copy=True) as residual:
@@ -209,7 +214,7 @@ the run, change the residuals, then loop:
 ```python
 known = line_template(-21.5, 5.0)                     # a signal that is not in the fit
 
-fit = make_fit("adjusted", moves=[metropolis])
+fit = make_fit("adjusted", operators=[metropolis])
 data = fit.general_info.input_data_residual_array
 data.add_signal(known.transform(data.settings))       # here it is part of the data
 
@@ -236,7 +241,7 @@ What happens when:
 run = fit.prepare()              residual = data − templates of all branches at the start
 aca.add_signal_to_residual(...)  residual = residual − your template
 run.sample(...) starts           the log-likelihood is computed from the residual
-iteration 1                      the moves run, and the step is written to the file
+iteration 1                      the operators run, and the step is written to the file
     your loop body               a change made here is written with iteration 2
 iteration 2                      ...
 ```
@@ -282,4 +287,4 @@ and a restart begins at the starting points.
   keep more numbers than it writes.
 - It reads and writes the coldest temperature only.
 - Ways 1 and 2 work in one process. Under several MPI ranks the view stops with an error, except
-  in a full move that runs on every rank.
+  in a full operator that runs on every rank.

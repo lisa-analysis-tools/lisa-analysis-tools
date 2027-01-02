@@ -33,9 +33,13 @@ In these modules, the public names are the ones in `__all__`.
 
 | Module | What is in it |
 |---|---|
-| `lisatools.globalfit` | `Recipe`, `Stage`, `Move`, `FunctionMove` |
-| `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_move`, `remove_branch`, `list_moves`, `build`, `run` and `sample` of a fit |
+| `lisatools.globalfit` | `Recipe`, `Stage`, `Operator`, `FunctionOperator` |
+| `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_operator`, `remove_branch`, `list_operators`, `build`, `run` and `sample` of a fit |
 | `lisatools.globalfit.hdfbackend` | `GFHDFBackend`, to read the output of a run |
+
+Before version 2.0.0b1 an operator was called a move. The old names are the same things and still work:
+`Move`, `FunctionMove`, `MoveBuildContext`, `add_move`, `list_moves` and the argument `moves=`, among others. Write
+the new ones.
 
 The first import of `lisatools.globalfit` gives one `ExperimentalWarning`. To silence it, put
 this in front of the import:
