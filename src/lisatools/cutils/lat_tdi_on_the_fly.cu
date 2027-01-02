@@ -35,6 +35,15 @@
 #define NLINKS 6
 #endif
 
+// A package with one kind of source names its class: LISATOOLS_TDI_SOURCE, see the CMakeLists.txt of GBGPU. Its amplitude
+// and phase are then called directly. Without a name they are virtual methods, which a compiler cannot inline.
+#ifdef LISATOOLS_TDI_SOURCE
+#include LISATOOLS_TDI_SOURCE_HEADER
+#define OF_SOURCE(method) static_cast<LISATOOLS_TDI_SOURCE *>(this)->LISATOOLS_TDI_SOURCE::method
+#else
+#define OF_SOURCE(method) method
+#endif
+
 // ---------------------------------------------------------------
 // OrbitsSplineCache evaluation helpers
 // (was TDIonTheFly.cu:1679-1731 -- the producer side
@@ -754,8 +763,8 @@ void LISATDIonTheFly::get_polarization_weights(cmplx *weight_p, cmplx *weight_c,
 CUDA_DEVICE
 cmplx LISATDIonTheFly::get_strain(double t, double *params, int bin_i)
 {
-    double amp = get_amp(t, params, bin_i);
-    double phase = get_phase(t, params, bin_i);
+    double amp = OF_SOURCE(get_amp)(t, params, bin_i);
+    double phase = OF_SOURCE(get_phase)(t, params, bin_i);
 #ifdef __CUDA_ARCH__
     double sin_phase, cos_phase;
     sincos(phase, &sin_phase, &cos_phase);
@@ -1266,7 +1275,7 @@ double LISATDIonTheFly::get_phase_ref(double t, double *params, int bin_i)
     Vec x_rec = orbits->get_pos(t, 1);
     double k_dot_x_rec = k.dot(x_rec);
     double t_sc = t - k_dot_x_rec * C_inv;
-    double phase_ref = get_phase(t_sc, params, bin_i);
+    double phase_ref = OF_SOURCE(get_phase)(t_sc, params, bin_i);
     return phase_ref;
 }
 
