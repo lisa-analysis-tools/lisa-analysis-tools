@@ -1,0 +1,67 @@
+# A trial, not for merging: would a gradient help the steps of a galactic binary? Synthetic data only.
+# What runs is in scripts/trials/gradient_jobs.json: each entry is a job, each line of it a process.
+name: Trial, a move with a gradient
+on:
+  push:
+    branches: [trial-gradient-move]
+    paths: [scripts/trials/gradient_jobs.json]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { jobs: "${{ steps.read.outputs.jobs }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: read
+        run: echo "jobs=$(jq -c . scripts/trials/gradient_jobs.json)" >> "$GITHUB_OUTPUT"
+  measure:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: { job: "${{ fromJSON(needs.plan.outputs.jobs) }}" }
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults: { run: { shell: bash } }
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      JAX_PLATFORMS: cpu
+      XLA_FLAGS: --xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: lat, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Build
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config > /dev/null
+          U=https://github.com/lisa-analysis-tools
+          for r in GPUBackendTools Eryn GBGPU; do git clone -q -b beta-2 $U/$r.git; done
+          export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
+          python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants \
+            pyyaml requests scipy jsonschema matplotlib seaborn corner chainconsumer nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax mpi4py
+          F="-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG"
+          for x in "GPUBackendTools GBT" "Eryn -" "lat LISATOOLS" "GBGPU GBGPU"; do
+            set -- $x
+            G=""; [ $2 = - ] || G="$F -C cmake.define.$2_WITH_GPU=OFF"
+            python -m pip install -q --no-build-isolation --no-deps ./$1 $G > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            echo "$1 $(git -C $1 rev-parse --short HEAD)"
+          done | tee commits.txt
+          python -c 'import jax; print("jax", jax.__version__)' | tee -a commits.txt
+          lscpu | grep "Model name" | tee -a commits.txt
+      - name: Measure
+        env: { LINES: "${{ matrix.job.lines }}" }
+        run: |
+          mkdir -p work/out; cp commits.txt work/out/; cd work
+          one() { n=$(echo "$1" | tr ' ' '_'); python -W ignore ../lat/scripts/trials/gradient_move.py $1 > out/$n.txt 2> out/$n.err; r=$?; echo "== $1: exit $r"; cat out/$n.txt; [ $r = 0 ] || { tail -15 out/$n.err; return 1; }; }
+          export -f one
+          echo "$LINES" | tr ';' '\n' | sed 's/^ *//' | grep . | xargs -P 4 -d '\n' -I{} bash -c 'one "{}"'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "${{ matrix.job.name }}", path: work/out }
