@@ -1533,7 +1533,7 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             comm (mpi4py.MPI.Comm, optional): As in :meth:`run`.
             level (str): ``"all"``; ``"first"``: only the stage in which the run begins; or ``"fast"``: stop
                 before the data are loaded, which takes seconds and needs neither data nor a GPU.
-            keep (str, optional): Folder for the files of the check, to look at them afterwards.
+            keep (str, optional): Folder in which the files of the check stay, to look at them afterwards.
             show (callable, optional): Gets each line of the report when it is known. ``None`` for silence.
 
         Returns:

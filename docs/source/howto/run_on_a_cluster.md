@@ -199,27 +199,51 @@ Do it twice:
 For the staged run of the developers: `lisatools_globalfit --check=fast`, and
 `mpiexec -n 5 lisatools_globalfit --check`.
 
-The check builds a copy of the fit in a temporary folder beside the one of the run, and runs each stage for one or two
+The check builds a copy of the fit in a temporary folder where the run will write, and runs each stage for one or two
 iterations. If there is a store already, it begins where the run would go on. The store is only read, and the
 temporary folder is removed. This is what it prints, a line for each step as soon as it is done:
 
-REPORT
+```text
+Check of noise_only_lite: 1 process, 4 walkers, 1000 iterations
+  ok          settings      the branches are psd, galfor. To see all settings: fit.describe(full=True)
+  ok          recipe        noise_pe (psd_pe, galfor_pe)
+  ok          ranks         one process computes all 4 walkers, on the CPU
+  ok          files         'my_run' can be written, 5.54 GB are free
+  ok          files         a new run: there is no store yet
+  ok          memory        15,104 pixels: 2.66 MB for the residual and the noise of a walker, 10.6 MB for the 4 in
+                            the main memory, and for a moment twice that; this computer has: 8.59 GB. Not in it:
+                            the data, waveforms and tables.
+  ok          build         SyntheticNoiseProcessingStep loaded 11.4 days of data (0 s)
+  ok          start         log-likelihood of the walkers: 2093441.0 to 2129419.4
+  ok          operators     two iterations of noise_pe
+  ok          residuals     after every operator they are the data minus the templates of the parameters
+
+  stage            operator                 runs per row     first     later
+  noise_pe         psd_pe                              1    0.21 s    0.16 s
+                   galfor_pe                           1    0.25 s    0.11 s
+  A row of noise_pe takes about 0.27 s
+  For 1000 iterations: about 4.5 min
+  The store grows by about 4.92 kB with every row: 4.92 MB for 1000, and a copy of the same size. Free: 5.54 GB
+  Highest memory of a process: 318 MB
+
+This fit can run. (3 s)
+```
 
 - **`FAILED`**: the run would stop, or go wrong. The line says what to do. If it was an error in the program, its
   `Traceback` is below the table.
 - **`warning`**: the run would start, but perhaps it does not do what you want: a stage that is never reached, a variable that
   has no effect.
 - **`not checked`**: the line says why. It has not been passed.
-- **The times** are those of a single iteration, so they are rough. The first iteration also compiles code and builds tables. If it
-  took less than a minute, there is a second one, which counts. A search is run for one round, and the table says how many
-  there can be.
+- **The times** are those of a single iteration, without saving and plots, so they are rough. The first iteration also
+  compiles code and builds tables. If it took less than a minute, there is a second one, which counts. Of a search one round
+  is run, and the table says how many there can be for a row.
 - **`residuals`**: after every operator, each walker's residual is compared with the data minus the templates of its
   parameters. That is the mistake that an operator of your own makes most easily. To test one without a fit around it, see
   [Check your plug-in](check_your_plugin.md).
 - **With several processes** every one of them checks its part. If one fails, all stop, and the report says which one it was.
 
 If one iteration of every stage takes too long, `fit.check(level="first")` runs only the stage in which the run begins. To
-look at the files of the check, its store and its logs, name a folder for them: `fit.check(keep="my_check")`.
+look at the files of the check, its store and its logs, name a folder for them: `fit.check(keep="my_checks")`.
 
 What it cannot see: whether the chain will converge, and memory that grows over days.
 

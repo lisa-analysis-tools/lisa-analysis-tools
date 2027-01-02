@@ -20,7 +20,9 @@ import numpy as np
 from lisatools.cmd import globalfit as command
 from lisatools.globalfit import FunctionOperator, Operator, Stage, branch_view, check
 from lisatools.globalfit.communication.fakecomm import FakeWorld
+from lisatools.globalfit.hdfbackend import GFHDFBackend
 from lisatools.globalfit.moves.globalfitmove import GFCombineMove
+from lisatools.globalfit.staged.moves import JointMaxLogLSearch
 from lisatools.globalfit.stock import erebor
 from lisatools.utils import stagetimer
 from lisatools.utils.env_register import our_names
@@ -138,18 +140,35 @@ class GoodFitsTest(Checks):
 
     def test_the_files_can_be_kept(self):
         kept = os.path.join(self.place, "kept")
-        line_fit(self.folder).check(show=None, keep=kept)
+        for number in (1, 2):           # the second does not go on from the first
+            report = line_fit(self.folder).check(show=None, keep=kept)
+            self.assertTrue(report.ok, str(report))
+            self.assertEqual(len(os.listdir(kept)), number)
+        folder = self.line_of(report, "files", "ok").split("stay in ")[1].split()[0]
         self.assertFalse(os.path.exists(self.folder))
-        self.assertTrue(any(name.endswith("_testing.h5") for name in files_below(kept)))
-        self.assertIn("[GF_TIMING]", open(os.path.join(kept, "screen.rank0.log")).read())
+        self.assertTrue(any(name.endswith("_testing.h5") for name in files_below(folder)))
+        with open(os.path.join(folder, "screen.rank0.log")) as screen:
+            self.assertIn("[GF_TIMING]", screen.read())
 
     def test_several_stages(self):
         """A search runs for one round, and not until it has converged. The first stage alone with ``level="first"``."""
         fit = noise_fit(self.folder)
         fit.recipe.add_stage(Stage("search", kind="search", operators=[Operator("psd_search", branch="psd")]),
                              before="noise_pe")
-        self.assertEqual(list(self.check(fit).seconds), ["search", "noise_pe"])
+        report = self.check(fit)
+        self.assertEqual(list(report.seconds), ["search", "noise_pe"])
+        self.assertRegex(str(report), "A row of search takes about .*, or more: a search goes on until nothing improves")
         self.assertEqual(list(self.check(fit, level="first").seconds), ["search"])
+
+    def test_a_search_of_the_staged_run(self):
+        """It takes up to ten rounds for a row, and one in the check."""
+        fit = noise_fit(self.folder)
+        search = JointMaxLogLSearch("both", ["psd_pe", "galfor_pe"], branch="psd")
+        fit.recipe.add_stage(Stage("search", kind="search", operators=[search]), before="noise_pe")
+        report = self.check(fit)
+        self.assertTrue(report.ok, str(report))
+        self.assertRegex(str(report), r"search +both +10 ")
+        self.assertRegex(str(report), "A row of search takes about .*, or less: a search stops when nothing improves")
 
     def test_the_fit_can_run_afterwards(self):
         fit = line_fit(self.folder)
@@ -218,8 +237,8 @@ class RecipeTest(Checks):
         return self.line_of(self.check(fit, level="fast"), "recipe", status)
 
     def test_a_stage_that_is_never_reached(self):
-        text = self.recipe(lambda fit: fit.recipe.add_stage(Stage("late", operators=[Operator("psd_pe", branch="psd")])),
-                           "warning")
+        late = Stage("late", operators=[Operator("psd_pe", branch="psd")])
+        text = self.recipe(lambda fit: fit.recipe.add_stage(late), "warning")
         self.assertIn("late never runs: 'noise_pe' comes before", text)
 
     def test_a_branch_that_nobody_samples(self):
@@ -293,7 +312,8 @@ class FilesTest(Checks):
     def test_a_full_disk(self):
         usage = mock.Mock(free=5e8)
         with mock.patch.object(check.shutil, "disk_usage", return_value=usage):
-            self.assertIn("only 500 MB are free", self.line_of(self.check(line_fit(self.folder), level="fast"), "files"))
+            text = self.line_of(self.check(line_fit(self.folder), level="fast"), "files")
+        self.assertIn("only 500 MB are free", text)
 
     def test_too_little_memory(self):
         with mock.patch.object(check, "_free_on_the_host", return_value=(1e5, "free")):
@@ -330,7 +350,7 @@ class EarlierRunTest(Checks):
                 report = self.check(make(self.folder))
                 self.assertTrue(report.ok, str(report))
                 self.assertIn("goes on from row 2", self.line_of(report, "files", "ok"))
-                self.assertRegex(self.line_of(report, "start", "ok"), "row 2 of the store gives the same up to [0-9.e-]+$")
+                self.assertRegex(self.line_of(report, "start", "ok"), "row 2 of the store gives the same up to [0-9.e-]+")
 
     def test_it_begins_in_the_stage_where_the_run_is(self):
         def two_stages(folder):
@@ -417,7 +437,8 @@ class StartTest(Checks):
 
     def test_synthetic_data_have_the_sources(self):
         self.assertIn("each of them this many times: line 1.000", self.line_of(self.injected(1.0), "start", "ok"))
-        self.assertIn("source 0 of line: the data have 0.50 times the template", self.line_of(self.injected(0.5), "start"))
+        text = self.line_of(self.injected(0.5), "start")
+        self.assertIn("source 0 of line: the data have 0.50 times the template", text)
 
 
 def forgets_the_residual(model, state):
@@ -509,6 +530,15 @@ class RanksTest(Checks):
         self.assertEqual([bool(screen) for screen in screens.values()], [True, False, False])
         self.assertIn("r1   compute", self.line_of(reports[0], "ranks", "ok"))
 
+    def test_the_noise(self):
+        """Operators of lisatools on several ranks. With one walker, two ranks share it, and no function can look."""
+        for walkers, status in ((4, "ok"), (1, "not checked")):
+            with self.subTest(walkers):
+                report = FakeWorld(3, timeout=100).run(
+                    lambda rank, comm: noise_fit(self.folder, nwalkers=walkers).check(comm, show=None))[0]
+                self.assertTrue(report.ok, str(report))
+                self.line_of(report, "residuals", status)
+
     def test_one_rank_fails(self):
         for case, name, text in (
                 ("build", "settings", "rank 1: OSError: rank 1 cannot read the data"),
@@ -529,6 +559,30 @@ class RanksTest(Checks):
         self.assertIn("FAILED: start", screens[1][-1])
         self.assertNotIn("FAILED", "\n".join(screens[0]))
         self.assertFalse(screens[2])
+
+    def test_the_rank_that_saves(self):
+        """The head waits for it, so it ends the program, too."""
+        screens = {rank: [] for rank in range(3)}
+
+        def save(*args, **kwargs):
+            raise OSError("the disk is full")
+
+        with mock.patch("lisatools.globalfit.run.save_to_backend_asynchronously_and_plot", save):
+            with self.assertRaises(RuntimeError):
+                FakeWorld(3, timeout=100).run(
+                    lambda rank, comm: line_fit(self.folder).check(comm, show=screens[rank].append))
+        self.assertIn("rank 2: the process that saves has stopped: OSError: the disk is full", "\n".join(screens[2]))
+        self.assertEqual(files_below(self.place), [])
+
+    def test_the_run_afterwards(self):
+        def one(rank, comm):
+            fit = line_fit(self.folder)
+            fit.general.num_iterations = 2
+            fit.check(comm, show=None)
+            fit.run(comm)
+            return fit.general.main_file_path
+
+        self.assertEqual(GFHDFBackend(FakeWorld(3, timeout=100).run(one)[0]).iteration, 2)
 
     def test_other_settings_on_a_rank(self):
         def one(rank, comm):
@@ -617,8 +671,8 @@ class RealRanksTest(Checks):
         return done.returncode, done.stdout
 
     def test_one_report(self):
-        for case, text in (("good", "This fit can run"), ("template", "rank 1: OSError"), ("stops", "rank 1: stage main"),
-                           ("nan", "walkers 2, 3"), ("build", "rank 1: OSError")):
+        for case, text in (("good", "This fit can run"), ("template", "rank 1: OSError"),
+                           ("stops", "rank 1: stage main"), ("nan", "walkers 2, 3"), ("build", "rank 1: OSError")):
             with self.subTest(case):
                 code, screen = self.run_ranks(case)
                 self.assertIn(text, screen)

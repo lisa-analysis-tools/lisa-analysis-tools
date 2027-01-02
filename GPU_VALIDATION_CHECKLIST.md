@@ -100,6 +100,17 @@ items arise; check off with notes + date when validated.
   `(ra, dec, psi_icrs)` through the response on GPU; CPU smoke verified
   injection/template overlap = 1.0 in synthetic mode.
 
+## The check before a run (`globalfit/check.py`)
+
+- [ ] **One GPU**: `fit.check()` of `noise_only_lite` and `gb_no_fg_lite` with `USE_GPU=1`. It passes, the memory line says
+  what is free on the GPU, the table has the memory in use on it, and a `fit.run()` in the same process afterwards has as much free
+  memory as one without the check (`nvidia-smi`).
+- [ ] **The residuals of the ready-made operators** against the templates on a GPU: the difference that is allowed (1e-8 of the
+  largest number, 1e-5 with black holes, EMRIs or stellar-mass binaries) comes from CPUs.
+- [ ] **Several ranks with one GPU each, on two computers**: `mpiexec -n 5 lisatools_globalfit --check`. Every rank takes its
+  own GPU, in the check and in the run after it. One that fails ends the job, and the report names it.
+- [ ] **The times** that it gives for a long run, next to those of the run.
+
 ## Cross-cutting
 
 - [ ] **TDI flavor-int re-base**: stft's `domains.hpp` previously used

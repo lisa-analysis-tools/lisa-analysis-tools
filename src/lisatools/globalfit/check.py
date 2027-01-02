@@ -17,8 +17,8 @@ operators      one iteration of every stage, with a check of the residuals after
 
 The last three need the data and the GPU, and are left out with ``level="fast"``. They are a small run
 of a copy of the fit (:class:`_Trial`), from where the real run would start, also when it goes on
-from a store. The copy writes into a temporary folder beside the folder of the run. It is removed at the
-end.
+from a store. The copy writes into a temporary folder in the place where the run will write. It is removed
+at the end.
 
 Under several MPI ranks every rank does its part. What the ranks found is put together after every
 step, so the head prints one report, and all stop when one of them has failed. From the start of the
@@ -148,8 +148,8 @@ def check_fit(fit, comm=None, *, level: str = "all", keep: typing.Optional[str] 
         level (str): ``"all"``: everything. ``"first"``: of the operators only those of the stage in which the
             run would begin. ``"fast"``: stop before the data are loaded. It takes seconds, and needs
             neither data nor a GPU.
-        keep (str, optional): Folder for the files of the check, which is then left there. Default: a
-            temporary folder beside that of the run.
+        keep (str, optional): Folder in which the files of the check stay, in a new folder for each check.
+            Default: they are removed.
         show (callable, optional): Gets every line as soon as it is known, on the first rank. ``None``:
             say nothing.
 
@@ -436,8 +436,8 @@ class _Check:
         """Make the folder of the check where the one of the run will be, which tries that place."""
         if self.keep is not None:
             os.makedirs(self.keep, exist_ok=True)
-            self.folder = os.path.abspath(self.keep)
-            return
+            self.folder = tempfile.mkdtemp(prefix="check_", dir=os.path.abspath(self.keep))
+            return [("ok", f"the files of this check stay in {self.folder}")]
         wanted = self.fit.general.file_store_dir
         place = _existing(wanted)
         if self.level == "fast" and place == os.path.abspath(os.sep):
@@ -623,6 +623,8 @@ class _Check:
     def what_failed(self, run, error, details):
         """One line for the report: where it was, and what happened."""
         rank = f"rank {self.rank}: " if self.size > 1 else ""
+        if run is not None and run.role == RankRole.SAVER:
+            return "operators", "FAILED", f"{rank}the process that saves has stopped: {_in_words(error)}", details
         if run is None or not run.started:
             first = self.first_log_like
             if first is not None and not np.all(np.isfinite(first)):     # which is why it went wrong later
@@ -937,7 +939,7 @@ def _share_in_the_data(run) -> dict:
 
     containers, state, general = run.acs, run.state, run.curr.general_info
     own = set(getattr(run.curr, "_info_branches", None) or ())
-    rest, templates = None, {}
+    live, rest, sources = containers[0].data, None, []
     for name, branch in state.branches.items():
         rows = getattr(run.curr.source_info.get(name), "injection", None)
         if name in NOISE_BRANCHES or name in own or rows is None or not can_be_built(containers, name):
@@ -947,26 +949,21 @@ def _share_in_the_data(run) -> dict:
             continue
         view = BranchView(containers, state, name)
         with view._device(0):
-            rest = containers[0].data.arr.copy() if rest is None else rest
+            rest = live.arr.copy() if rest is None else rest
             now = view._find(0, view._alive(0))[1]
             if now is not None:
                 rest += now.arr.reshape(rest.shape)
             for i, row in enumerate(rows):
-                signal = view._find(0, np.array([i]), row[None, :])[1]
-                templates.setdefault(name, []).append(signal)
-                rest -= signal.arr.reshape(rest.shape)
-    out = {}
-    if templates:
-        live = containers[0].data
-        with BranchView(containers, state, next(iter(state.branches)))._device(0):
-            noise = general.sensitivity_backend("check", **general.fixed_psd_kwargs)
-            left = type(live)(rest, live.settings)
-            for name, signals in templates.items():
-                for signal in signals:
-                    signal = type(live)(signal.arr.reshape(rest.shape), live.settings)
-                    power = float(np.real(inner_product(signal, signal, psd=noise)))
-                    share = 1 + float(np.real(inner_product(left, signal, psd=noise))) / power
-                    out.setdefault(name, []).append((share, power**0.5))
+                sources.append((name, view, np.array([i]), row[None, :]))
+                rest -= view._find(0, *sources[-1][2:])[1].arr.reshape(rest.shape)
+    out, noise = {}, None
+    for name, view, *source in sources:         # once more: all of them together can be too many for the memory
+        with view._device(0):
+            noise = general.sensitivity_backend("check", **general.fixed_psd_kwargs) if noise is None else noise
+            signal = type(live)(view._find(0, *source)[1].arr.reshape(rest.shape), live.settings)
+            power = float(np.real(inner_product(signal, signal, psd=noise)))
+            left = float(np.real(inner_product(type(live)(rest, live.settings), signal, psd=noise)))
+        out.setdefault(name, []).append((1 + left / power, power**0.5))
     return out
 
 
