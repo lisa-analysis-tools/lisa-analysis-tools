@@ -555,14 +555,22 @@ class FailureTest(FitTest):
             self.fit(("noise", White), ("sine", Loses)).prepare()
 
     def test_somebody_else_moves_a_walker(self):
-        """The block goes on from the parameters in the state, and its own template is put back."""
-        data = make_data()
-        fit = self.fit(("noise", White), ("sine", Sine), data=data)
+        """The block goes on from the parameters in the state, also in a walker whose turn it is not."""
+        data, started = make_data(), []
+
+        class Spy(Sine):
+            def sample(self, residual, noise, current, *, rng):
+                started.append(current.parameters["amplitude"])
+                return super().sample(residual, noise, current, rng=rng)
+
+        fit = self.fit(("noise", White), data=data)
+        fit.add_block("sine", Spy, walkers_per_visit=1)
         run = fit.prepare()
-        for model, state in run.sample(2):
+        for model, state in run.sample(3):
             self.assert_consistent(model, state, data, {"sine": FREQUENCY})
             for target in (state.branches["sine"], state.sub_states["sine"]):
-                target.coords[:, 1, 0, 0] = 0.123
+                target.coords[:, 1:, 0, 0] = 0.123
+        self.assertEqual(started[1:], [0.123, 0.123])
         with self.assertRaisesRegex(ValueError, "a block of another package"):
             branch_view(run.model, run.state, "sine")
 

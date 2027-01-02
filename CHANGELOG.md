@@ -73,7 +73,7 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   that were written for `enchilada`. (#126)
 - `fit.add_block(name, TheClass, settings)` puts a block that was written for `enchilada` into a fit with
   several walkers, next to the sources of lisatools. Signal blocks and noise blocks. Each walker gets a
-  state of its own.
+  state of its own. (#169)
 - A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:
   `fit.gb.two_group_prior = True`. (#143)
 - `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the
@@ -257,6 +257,7 @@ These lines concern things that were never in a released version.
 - **Births of galactic binaries from a warm start were priced wrong by a factor of 1000,** so faint
   binaries were removed again and again. It concerns every run with a warm start since September
   2026. (#134)
+- `SingleWalkerTestGlobalFit` tells a block of `enchilada` when the data start. It always said zero. (#169)
 - **Ready-made fits hardly moved their galactic and verification binaries.** With two weeks of data
   fewer than one step in a thousand was accepted at the lowest temperature, with a year one in ten.
   So a binary was often described by two templates, and the walkers did not agree. The long runs take
