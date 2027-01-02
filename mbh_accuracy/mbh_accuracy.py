@@ -633,8 +633,8 @@ def same_sign(args):
     def tables_for(x):
         return Tables(orbits, T0 + x[10])
 
-    data = {"A": a(x0), "reference": exact(x0)}
-    ref = data["reference"]
+    ref = exact(x0) - aliasing(grid, Reference(row, tables, grid.Tobs + MARGIN), row)
+    data = {"A": a(x0), "reference": ref}
     score = Scorer(ref, derivatives(x0, a, ref))
     log("SNR", score.snr, "at the truth: A", score(data["A"]), "B", score(b(x0)))
     w, V = np.linalg.eigh(score.cov)
@@ -643,10 +643,13 @@ def same_sign(args):
     log("ln L(A), ln L(B) and their difference, for data made by A; the same for data of the reference")
     for i in range(args.points):
         size = 10 ** rng.uniform(0.0, 2.8)
-        x = x0 + size * (V @ (np.sqrt(w) * rng.standard_normal(11))) / score.length
-        x[6], x[9] = np.clip(x[6], -0.999, 0.999), np.clip(x[9], -0.999, 0.999)
-        x[1] = max(x[1], 1.0001)
-        ha, hb, he = a(x), b(x), exact(x)
+        while True:
+            x = x0 + size * (V @ (np.sqrt(w) * rng.standard_normal(11))) / score.length
+            if max(abs(x[2]), abs(x[3])) < 0.99 and x[1] > 1.0 and abs(x[6]) < 1 and abs(x[9]) < 1:
+                break
+            size *= 0.9
+        ha, hb = a(x), b(x)
+        he = exact(x) - aliasing(grid, Reference(to_row(x), tables_for(x), grid.Tobs + MARGIN), to_row(x))
         L = {d: {n: -0.5 * float(np.sum((data[d] - h) ** 2)) for n, h in (("A", ha), ("B", hb), ("reference", he))}
              for d in data}
         rows.append(dict(size=size, lnL=L))
