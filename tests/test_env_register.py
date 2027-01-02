@@ -219,8 +219,9 @@ class ReadTest(unittest.TestCase):
 
 class MisspeltTest(unittest.TestCase):
     def _warnings(self, **variables):
-        home = {"HOME": os.environ.get("HOME", "/")}  # MPI needs it to start
-        with mock.patch.dict(os.environ, {**home, **variables}, clear=True), \
+        others = {name: value for name, value in os.environ.items()  # MPI needs some of them to start
+                  if not name.startswith(register.PREFIXES) and name not in register.REMOVED_ENV}
+        with mock.patch.dict(os.environ, {**others, **variables}, clear=True), \
                 mock.patch.object(base, "_REMOVED_ENV_WARNED", set()), \
                 warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
