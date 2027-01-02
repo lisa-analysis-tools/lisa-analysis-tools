@@ -351,19 +351,14 @@ class BatchedMoveStockParityTest(unittest.TestCase):
             if key not in os.environ:
                 os.environ[key] = "0"
                 cls.addClassCleanup(os.environ.pop, key, None)
+        # given to the fit as an argument: FILE_STORE_DIR is read when lisatools.globalfit.stock
+        # is imported, which an earlier test of this process may have done
         cls._file_store = tempfile.mkdtemp(prefix="psdbatch_test_")
-        cls._old_store = os.environ.get("FILE_STORE_DIR")
-        os.environ["FILE_STORE_DIR"] = cls._file_store
 
     @classmethod
     def tearDownClass(cls):
-        import os
         import shutil
 
-        if cls._old_store is None:
-            os.environ.pop("FILE_STORE_DIR", None)
-        else:
-            os.environ["FILE_STORE_DIR"] = cls._old_store
         shutil.rmtree(cls._file_store, ignore_errors=True)
 
     def _fixture(self, variant="noise_only", sampled=("psd", "galfor")):
@@ -379,7 +374,7 @@ class BatchedMoveStockParityTest(unittest.TestCase):
 
         np.random.seed(1234)  # load_info start draws -> reproducible fixture
         fit = getattr(erebor, variant)(
-            nwalkers=4, ntemps=2, data_mode="synthetic"
+            nwalkers=4, ntemps=2, data_mode="synthetic", file_store_dir=self._file_store
         )
         curr = fit.build()
         gf = GlobalFit(curr, MPI.COMM_WORLD)

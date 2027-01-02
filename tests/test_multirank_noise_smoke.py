@@ -142,16 +142,9 @@ class MultiRankNoiseSmokeTest(unittest.TestCase):
         os.environ.setdefault("USE_GPU", "0")
         os.environ.setdefault("MAKE_DIAGNOSTIC_PLOTS", "0")
         self.tmpdir = tempfile.mkdtemp(prefix="gf_multirank_noise_")
-        # the per-branch setup logs ignore file_store_dir and land in the cwd;
-        # remember whether that directory was already there so tearDown only
-        # removes one THIS test created
-        self._stray = os.path.join(os.getcwd(), "gf_output_noise")
-        self._stray_existed = os.path.isdir(self._stray)
 
     def tearDown(self):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-        if not self._stray_existed:
-            shutil.rmtree(self._stray, ignore_errors=True)
 
     def _run_world(self, size=None, nwalkers=None, iterations=None):
         """``{rank: probe}`` plus the string key ``"log"`` (every lisatools record).
