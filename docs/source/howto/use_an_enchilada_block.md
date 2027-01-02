@@ -269,15 +269,10 @@ in each iteration, and the walkers take turns.
 
 **Exactness.** The chain of each walker is as exact as the step of the block. It is right if `sample` leaves
 the distribution unchanged that it gets: the posterior of the parameters of the block, for this residual
-and this noise. Two things to know:
+and this noise.
 
-- Some blocks keep a group of walkers or temperatures of their own between two calls, and return one of
-  them. The others then belong to the residual of the last call, and the step is an approximation. It is
-  a good one if the block makes many steps in each call, or if its source has little in common with
-  the others. This is not special to one package. It is true inside each walker of the fit, and it
-  would be the same with one walker.
-- If a block moves the noise from one grid to another, it gets the variances on the new grid, without
-  the correlations between neighbours. For white noise this is exact.
+If a block moves the noise from one grid to another, it gets the variances on the new grid, without
+the correlations between neighbours. For white noise this is exact.
 
 ## Restart, ranks and limits
 
