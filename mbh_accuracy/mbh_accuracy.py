@@ -583,6 +583,11 @@ def run(args):
             own = Scorer(ref[..., path.box], None if D5 is None else D5[..., path.box])
             out["A window, its own pixels"] = v = own(grid.white(h)[..., path.box])
             log(f"A window, compared in its own {h[..., path.box].shape[-1]} pixels only: SNR {own.snr:.2f}", v)
+            # the same window, with a waveform that fills it: 90 days, the margin of 1 and the edge of 4
+            path = Path(grid)
+            path.cfg["mbh_phenom_kwargs"]["waveform_duration"] = path.cfg["mbh_waveform_duration"] = 95 * DAY
+            out["A window, 95 days of waveform, its own pixels"] = v = own(grid.white(path.a_window(row))[..., path.box])
+            log("A window, 95 days of waveform, in the same pixels:", v)
             continue
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")

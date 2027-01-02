@@ -6,5 +6,9 @@
  {
   "name": "3e5latebox",
   "run": "python $CODE/mbh_accuracy.py --source 3e5late --orbits esa --days 180 --merger 150.3 --dt 5 --box --out 3e5latebox.json"
+ },
+ {
+  "name": "1e6box",
+  "run": "python $CODE/mbh_accuracy.py --source 1e6 --orbits esa --days 180 --merger 150.3 --dt 5 --box --out 1e6box.json"
  }
 ]
