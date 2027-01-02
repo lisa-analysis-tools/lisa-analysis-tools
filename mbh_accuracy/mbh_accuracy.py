@@ -265,6 +265,7 @@ class Path:
         out = np.zeros((3,) + self.grid.wdm.basis_shape_active)
         lo = geom["n_start"] - self.grid.wdm.ind_min_t
         out[..., lo:lo + geom["Nt_keep"]] = kept
+        self.box = slice(lo, lo + geom["Nt_keep"])       # the pixels that the fit compares
         return out
 
     def a_full(self, row):
@@ -578,6 +579,11 @@ def run(args):
         log("settings", out["settings"])
         t1 = time.time(); h = path.a_window(row); log(f"A (window) {time.time() - t1:.1f} s")
         add("A window", grid.white(h))
+        if args.box:
+            own = Scorer(ref[..., path.box], None if D5 is None else D5[..., path.box])
+            out["A window, its own pixels"] = v = own(grid.white(h)[..., path.box])
+            log(f"A window, compared in its own {h[..., path.box].shape[-1]} pixels only: SNR {own.snr:.2f}", v)
+            continue
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")
         add("B", grid.white(grid.pixels(h)))
@@ -617,6 +623,8 @@ def run(args):
             add(f"B shifted, filtered, scale {scale:g}", grid.white(grid.pixels(b_other(grid, row, res["arrival"], scale, fine=32))), place=False)
         with open(args.out, "w") as f:
             json.dump(res, f, indent=1)
+    with open(args.out, "w") as f:
+        json.dump(res, f, indent=1)
     log("done")
 
 
@@ -763,6 +771,7 @@ if __name__ == "__main__":
                    help="finer:order, such as 4:20")
     p.add_argument("--shifted", type=float, nargs="*", default=[], help="B shifted, with these scales")
     p.add_argument("--before", type=float, nargs="*", default=[], help="A with longer windows [days]")
+    p.add_argument("--box", action="store_true", help="only: A compared in the pixels of its window, as the fit does")
     p.add_argument("--epoch", type=float, default=0.0, help="A with phi_ref at this time after the data start [s]")
     p.add_argument("--conventions", action="store_true", help="nested delays, orbits interpolated as in the library")
     p.add_argument("--no-shift", action="store_true")

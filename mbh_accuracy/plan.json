@@ -1,10 +1,10 @@
 [
  {
-  "name": "early",
-  "run": "python $CODE/mbh_accuracy.py --early --out early.json"
+  "name": "3e5earlybox",
+  "run": "python $CODE/mbh_accuracy.py --source 3e5early --orbits esa --days 180 --merger 150.3 --dt 5 --box --out 3e5earlybox.json"
  },
  {
-  "name": "1e5earlylong",
-  "run": "python $CODE/mbh_accuracy.py --source 1e5early --orbits esa --days 180 --merger 150.3 --dt 5 --no-shift --before 174 --out 1e5earlylong.json"
+  "name": "3e5latebox",
+  "run": "python $CODE/mbh_accuracy.py --source 3e5late --orbits esa --days 180 --merger 150.3 --dt 5 --box --out 3e5latebox.json"
  }
 ]
