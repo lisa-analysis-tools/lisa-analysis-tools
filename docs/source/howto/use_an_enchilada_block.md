@@ -141,17 +141,23 @@ print(run["sine"].samples(discard=10)[["a", "b"]].describe())
 
 For every walker, the fit
 
-1. puts the template of the block back into the residual of this walker. The block then gets the data
-   minus all *other* sources;
-2. hands over copies of this residual, of the noise of this walker, and of the state that the block
-   returned last time, and a random generator that belongs to this block and this walker;
-3. checks what comes back: the shape, the grid, the names of the parameters, and that all numbers are
-   finite;
-4. takes over the parameters, the template or the noise, and the generator, and subtracts the new
-   template.
+1. makes the template of the parameters that the walker has now, with `state_from_parameters` of the
+   block, and puts it back into the residual. So the block gets the data minus all *other* sources;
+2. hands over copies of this residual, of the noise of this walker, and of the state with the present
+   parameters, and a random generator that belongs to this block and this walker;
+3. checks what comes back: the shape, the grid, the names of the parameters, that all numbers are
+   finite, and that `state_from_parameters` gives the same template or noise for the new parameters (to
+   a relative 1e-9, like `check_block` of enchilada);
+4. takes over the parameters and the generator, makes the template of the new parameters as in step 1, and
+   subtracts it. For a noise block it renews the noise of the walker.
+
+As in enchilada, a block sees its own residual and nothing else. What is different is the record. enchilada
+keeps the templates, and a fit of lisatools the parameters. Another move of the fit may therefore change
+the parameters of a block between two of its steps, together with the residual:
+[`branch_view(model, state, "sine").commit(w, x)`](three_ways_in.md) does both. The block goes on from there.
 
 If the block stops with an error, or a check fails, nothing is taken over. The fit stops with an error
-that names the block and the walker.
+that names the block and the walker. To go on from the last stored iteration, call `fit.prepare()` again.
 
 With `random_seed=` in the settings of the fit, a run can be repeated. With one walker and the same
 random numbers, the parameters are those of the `Wheel` of enchilada 0.4, to rounding.
@@ -237,16 +243,21 @@ Other blocks are refused with a band.
 
 ## What it costs
 
-**Memory.** The fit keeps the template of every walker, in the memory of the data. For a block of enchilada
-it also keeps what the block returned, in host memory. A template has one number for each channel and
-wavelet pixel, 8 bytes each. A noise matrix has nine, for three channels. So for one signal block, with
-three channels and `N` samples, count `48 N` bytes for each walker, and for one noise block `144 N`.
+**Memory.** To save time, the fit keeps the last template of every walker, in the memory of the data. It is
+used again only if the parameters are still the same, to the last bit. For a block of enchilada the
+fit also keeps the state on the grid of the block, in host memory. A template has one number for each
+channel and wavelet pixel, 8 bytes each. A noise matrix has nine, for three channels. So for one signal
+block, with three channels and `N` samples, count `48 N` bytes for each walker, and for one noise
+block `144 N`.
 
 | Data | Signal block, for each walker | Signal block, 32 walkers |
 |---|---|---|
 | 3 months, 5 s apart | 0.08 GB | 2.4 GB |
 | 1 year, 5 s apart | 0.3 GB | 9.7 GB |
 | 2 years, 5 s apart | 0.6 GB | 19 GB |
+
+With `add_block(..., keep_templates=False)` nothing of this is kept. Each step then calls
+`state_from_parameters` twice and not once. The numbers stay the same.
 
 What the block itself keeps comes on top, once for each object, and there is one spare object. The log of
 the run (`globalfit_run.log`) says at the start how much the fit keeps for each block. A population of many sources is therefore better off as one block than as one block for each

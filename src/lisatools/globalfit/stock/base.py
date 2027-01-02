@@ -967,7 +967,7 @@ class StockGlobalFit(GlobalFitSetup):
             settings (dict, optional): Arguments for the class or the function.
             stage: The stage in which it is sampled. Default: every stage that the recipe has now.
             **options: ``data_domain``, ``channels``, ``parameters``, ``priors``, ``anchor``,
-                ``walkers_per_visit`` and ``every``: see
+                ``walkers_per_visit``, ``keep_templates`` and ``every``: see
                 :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`.
 
         Returns:

@@ -108,7 +108,7 @@ class FitTest(unittest.TestCase):
         rows += [self.rows(state) for _, state in run.sample(n, **kwargs)]
         return {name: np.array([row[name] for row in rows]) for name in rows[0]}
 
-    def assert_consistent(self, model, state, data, blocks):
+    def assert_consistent(self, model, state, data, blocks, atol=1e-10):
         """Residual, noise and log-likelihood of every walker, from the parameters in the state alone."""
         grid, containers = WDMSettings(NF, NT, DT, force_backend="cpu"), model.analysis_container_arr
         # the buffers that compiled code reads
@@ -118,7 +118,7 @@ class FitTest(unittest.TestCase):
             for name, frequency in blocks.items():
                 left -= state.branches[name].coords[0, w, 0, 0] * sine(frequency, NF * NT, DT, 0.0)
             want = TDSignal(left, GRID).transform(grid).arr
-            np.testing.assert_allclose(container.data.arr, want, atol=1e-10)
+            np.testing.assert_allclose(container.data.arr, want, atol=atol)
             variance = state.branches["noise"].coords[0, w, 0, 0]
             np.testing.assert_allclose(container.sens_mat.sens_mat, white(grid, len(data), variance).sens_mat)
             np.testing.assert_allclose(inverses[w][0, 0], 1 / (variance * DT))
@@ -336,12 +336,12 @@ class SampledNoiseTest(FitTest):
         fit = erebor.noise_only_lite(nwalkers=4, file_store_dir=self.folder, make_diagnostic_plots=False)
         fit.add_block("sine", Spy)
         run = fit.prepare()
-        data, held = fit.general_info.input_data_residual_array.arr, fit.recipe.stages[0].moves[-1]._held
+        data = fit.general_info.input_data_residual_array.arr
         before = self.rows(run.state)
         for model, state in run.sample(2, store=False):
             for w, container in enumerate(model.analysis_container_arr):
                 np.testing.assert_allclose(seen[w], container.sens_mat.sens_mat, rtol=1e-12)
-                template = held[w].template.arr
+                template = container.build_template({"sine": state.branches["sine"].coords[0, w]}).arr
                 off = np.abs(container.data.arr + template - data).max()
                 self.assertLess(off, 1e-12 * np.abs(data).max())       # rounding
                 self.assertGreater(np.abs(template).max(), 1e-9 * np.abs(data).max())
@@ -474,11 +474,14 @@ class FailureTest(FitTest):
         next(m for m in without.recipe.stages[0].moves if m.name == "sine").propose(again.model, again.state)
         self.assertAlmostEqual(after, again.state.branches["sine"].coords[0, 2, 0, 0], places=12)
 
-        # and a run in which an iteration failed can go on
+        # an iteration of a run that fails takes its state with it, and the residuals are ahead of the last
+        # one. So the run cannot simply go on, but it can go on from the store
         calls.clear()
-        with self.assertRaises(BlockError):
+        with self.assertRaisesRegex(BlockError, "on purpose"):
             list(run.sample(1))
-        for model, state in run.sample(2):
+        with self.assertRaisesRegex(BlockError, r"Call fit\.prepare\(\) again"):
+            list(run.sample(1))
+        for model, state in fit.prepare().sample(2):
             self.assert_consistent(model, state, data, {"sine": FREQUENCY})
 
     def test_what_a_block_may_not_return(self):
@@ -511,13 +514,10 @@ class FailureTest(FitTest):
         blocks = [("sine", Wrong)] if block is Sine else [("sine", Sine), ("noise", Wrong)]
         with self.subTest(text), tempfile.TemporaryDirectory() as self.folder:
             fit = self.fit(*([("noise", White)] if block is Sine else []), *blocks)
-            run = fit.prepare()
-            name = blocks[-1][0]
+            run, name = fit.prepare(), blocks[-1][0]
             with self.assertRaisesRegex(BlockError, f"Block '{name}', walker 1.*{text}"):
                 list(run.sample(1, store=False))
-            held = next(m for st in fit.recipe.stages for m in st.moves if m.name == name)
-            np.testing.assert_array_equal(held._rows[1], run.state.branches[name].coords[0, 1, 0])
-            for model, state in run.sample(1, store=False):
+            for model, state in fit.prepare().sample(1, store=False):
                 self.assert_consistent(model, state, make_data(), {"sine": FREQUENCY})
 
     def test_an_error_at_the_start_names_the_walker(self):
@@ -555,25 +555,117 @@ class FailureTest(FitTest):
         with self.assertRaisesRegex(BlockError, "state_from_parameters.*does not give"):
             self.fit(("noise", White), ("sine", Loses)).prepare()
 
-    def test_somebody_else_moves_a_walker(self):
-        """The block goes on from the parameters in the state, also in a walker whose turn it is not."""
-        data, started = make_data(), []
+
+# ----------------------------------------------------------------------
+# The parameters in the state are the record
+# ----------------------------------------------------------------------
+
+
+class SomebodyElseTest(FitTest):
+    """Another move may change the parameters of a block between two of its steps."""
+
+    def test_another_move_changes_the_parameters(self):
+        """A template that was kept would be out of date, and leave an error in the residual."""
+        data, started, wanted = make_data(), [], []
 
         class Spy(Sine):
             def sample(self, residual, noise, current, *, rng):
                 started.append(current.parameters["amplitude"])
+                unit = self.template(1.0, residual).arr
+                np.testing.assert_allclose(current.template.arr, started[-1] * unit, atol=1e-12)
                 return super().sample(residual, noise, current, rng=rng)
 
-        fit = self.fit(("noise", White), data=data)
-        fit.add_block("sine", Spy, walkers_per_visit=1)
-        run = fit.prepare()
-        for model, state in run.sample(3):
-            self.assert_consistent(model, state, data, {"sine": FREQUENCY})
-            for target in (state.branches["sine"], state.sub_states["sine"]):
-                target.coords[:, 1:, 0, 0] = 0.123
-        self.assertEqual(started[1:], [0.123, 0.123])
-        with self.assertRaisesRegex(ValueError, "a block of another package"):
-            branch_view(run.model, run.state, "sine")
+        def exchange(model, state):
+            """Walkers 0 and 1 swap their parameters, and the others get new ones."""
+            view = branch_view(model, state, "sine")
+            rows = [view.coords(w) for w in view.walkers]
+            for w, row in enumerate((rows[1], rows[0], rows[2] + 0.1, [[-0.3]])):
+                view.commit(w, row)
+            wanted.extend(self.rows(state)["sine"][:, 0])
+            return state, None
+
+        for kwargs in ({}, {"keep_templates": False}, {"walkers_per_visit": 1}):
+            with self.subTest(**kwargs), tempfile.TemporaryDirectory() as self.folder:
+                started.clear()
+                wanted.clear()
+                fit = self.fit(("noise", White), data=data)
+                fit.add_move(exchange)
+                fit.add_block("sine", Spy, **kwargs)
+                steps = 1 if "walkers_per_visit" in kwargs else 4
+                for i, (model, state) in enumerate(fit.sample(4)):
+                    self.assert_consistent(model, state, data, {"sine": FREQUENCY})
+                    turn = [i] if steps == 1 else range(4)
+                    self.assertEqual(started[-steps:], [wanted[4 * i + w] for w in turn])
+
+    def test_another_move_changes_a_noise_block(self):
+        """The next step of any noise block brings the whole noise of the walker up to date."""
+        def louder(model, state):
+            for target in (state.branches["b"], state.sub_states["b"]):
+                target.coords[:, :, 0, 0] *= 1.5
+            return state, None
+
+        class Still(White):
+            def sample(self, residual, noise, current, *, rng):
+                self.others = noise.sens_mat[0, 0, 1, 0] / DT
+                return current
+
+        fit = self.fit(("b", Still))
+        fit.add_move(louder)
+        fit.add_block("a", Still)
+        move = fit.recipe.stages[0].moves[-1]
+        for model, state in fit.sample(2):
+            rows = self.rows(state)
+            for w, container in enumerate(model.analysis_container_arr):
+                want = rows["a"][w, 0] + rows["b"][w, 0]
+                np.testing.assert_allclose(container.sens_mat.sens_mat, want * DT, rtol=1e-12)
+                self.assertAlmostEqual(move._blocks[w].others / rows["b"][w, 0], 1.0, places=12)
+
+    def test_kept_templates_change_nothing_but_the_time(self):
+        calls = []
+
+        class Counted(Sine):
+            def state_from_parameters(self, parameters, reference):
+                calls.append(1)
+                return super().state_from_parameters(parameters, reference)
+
+            def sample(self, residual, noise, current, *, rng):
+                new = Sine().sample(residual, noise, current, rng=rng)
+                return BlockState(new.parameters, new.template)
+
+        found = {}
+        for keep in (True, False):
+            fit = self.fit(("noise", White), name=f"{keep}")
+            fit.add_block("sine", Counted, keep_templates=keep)
+            with self.assertLogs("lisatools.globalfit.moves.externalblock", "INFO") as log:
+                run = fit.prepare()
+            self.assertEqual("No template stays in memory" in log.output[-1], not keep)
+            calls.clear()
+            rows = [self.rows(state)["sine"] for _, state in run.sample(3, store=False)]
+            found[keep] = np.array(rows), len(calls), len(fit.recipe.stages[0].moves[-1]._kept)
+        np.testing.assert_array_equal(found[True][0], found[False][0])
+        self.assertEqual(found[True][1:], (12, 4))      # the new template of 3 steps of 4 walkers
+        self.assertEqual(found[False][1:], (24, 0))     # the old one as well
+
+    def test_what_is_subtracted_belongs_to_the_parameters(self):
+        """Not the array that the block returned, which may differ from it in the last digits."""
+        class Rounded(Sine):
+            def sample(self, residual, noise, current, *, rng):
+                state = super().sample(residual, noise, current, rng=rng)
+                return BlockState(state.parameters, WDMSignal(state.template.arr * (1 + 1e-10), residual.settings))
+
+        data = make_data()
+        fit = self.fit(("noise", White), ("sine", Rounded), data=data)
+        for model, state in fit.sample(2):
+            self.assert_consistent(model, state, data, {"sine": FREQUENCY}, atol=1e-13)
+
+        class Wrong(Sine):
+            def sample(self, residual, noise, current, *, rng):
+                state = super().sample(residual, noise, current, rng=rng)
+                return BlockState(state.parameters, WDMSignal(state.template.arr * (1 + 1e-6), residual.settings))
+
+        run = self.fit(("noise", White), ("sine", Wrong), data=data, name="wrong").prepare()
+        with self.assertRaisesRegex(BlockError, "walker 0: sample.*state_from_parameters.*does not give"):
+            list(run.sample(1))
 
 
 # ----------------------------------------------------------------------
@@ -609,7 +701,7 @@ class WhichObjectTest(FitTest):
         self.assertEqual(len(made), 5)      # and a spare one, for the names of the parameters
         self.assertIn("one object for each walker", text)
         # 1 channel, 64 x 64 numbers of 8 bytes, 4 walkers
-        self.assertIn("0.131 MB, 0.0328 MB for each walker", text)
+        self.assertIn("to save time: 0.131 MB, 0.0328 MB for each walker", text)
         fit = self.fit(("noise", White), ("sine", lambda: Sine("mine", 0.011)), name="function")
         fit.prepare()
         self.assertEqual(len(self.objects(fit)), 4)
@@ -773,6 +865,7 @@ class RestartTest(FitTest):
         run = second.prepare()
         for w, container in enumerate(run.model.analysis_container_arr):
             np.testing.assert_allclose(container.data.arr, residual[w], atol=1e-12)
+        self.assert_consistent(run.model, run.state, make_data(), {"sine": FREQUENCY})
         for model, state in run.sample(3):
             self.assert_consistent(model, state, make_data(), {"sine": FREQUENCY})
         store = lisatools.open_store(second.general_info.main_file_path)

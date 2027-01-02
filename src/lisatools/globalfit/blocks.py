@@ -200,8 +200,8 @@ def as_block(block, *, nchannels, data_domain=None, channels=None, tdi_gen=None)
     return block
 
 
-def checked_state(returned, what, role, grid, nchannels, columns=None) -> BlockState:
-    """A copy of what a block returned, on the grid of the run.
+def checked_state(returned, what, role, grid, nchannels, columns=None, *, copy=True) -> BlockState:
+    """What a block returned, on the grid of the run.
 
     Args:
         returned: The return value.
@@ -210,6 +210,7 @@ def checked_state(returned, what, role, grid, nchannels, columns=None) -> BlockS
         grid: The settings of the data.
         nchannels: Their number of channels.
         columns (Columns, optional): The parameters that the block had before.
+        copy: Return an independent copy, which the block cannot change any more.
 
     Raises:
         TypeError: It is not a state.
@@ -242,7 +243,8 @@ def checked_state(returned, what, role, grid, nchannels, columns=None) -> BlockS
         (columns or Columns(returned.parameters)).row(returned.parameters)
     except (TypeError, ValueError) as exc:
         raise type(exc)(f"{what}: {exc}.") from None
-    return BlockState(returned.parameters, template, noise, returned._original).copy()
+    state = BlockState(returned.parameters, template, noise, returned._original)
+    return state.copy() if copy else state
 
 
 # ----------------------------------------------------------------------

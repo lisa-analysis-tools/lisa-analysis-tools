@@ -2,16 +2,20 @@
 
 A block models one signal, or one part of the noise, with a sampler of its own
 (:mod:`lisatools.globalfit.blocks`). It knows one state. The global fit has several walkers, and each
-is a complete state of the fit, with its own residual and its own noise. So the move keeps one state
-of the block for each walker. In every iteration, for every walker, it
+is a complete state of the fit, with its own residual and its own noise. So each walker has a state of
+the block of its own. In every iteration, for every walker, the move
 
-1. puts the template of the block back into the residual of the walker;
-2. hands over copies: this residual, the noise and the state from last time;
+1. makes the template of the parameters that the walker has now, with ``state_from_parameters`` of the
+   block, and puts it back into the residual;
+2. hands over copies: this residual, the noise, and the state with the present parameters;
 3. hands over the random generator of this block and walker;
 4. checks what comes back;
-5. takes all of it over or nothing: the parameters, the template, the noise, and the generator as the
-   block left it;
-6. subtracts the same array that it keeps.
+5. takes all of it over or nothing: the parameters, the noise, and the generator as the block left it;
+6. makes the template of the new parameters in the same way, and subtracts it.
+
+The parameters in the state are the only record of the block. Another move may change them, together
+with the residual, as :func:`~lisatools.globalfit.branch_view` does. The next step starts from there.
+The array that a block returned is compared with the one that is subtracted, and not used otherwise.
 
 If a block stops with an error or returns something invalid, the walker stays as it was, and
 :class:`BlockError` names the block and the walker.
@@ -105,7 +109,7 @@ class _Template:
         self.move = move
 
     def __call__(self, *row):
-        template = self.move._rebuild(self.move._reference, np.array(row, dtype=float).ravel()).template
+        template = self.move._rebuild(np.array(row, dtype=float).ravel()).template
         return self.move._zero() if template is None else template
 
     def __deepcopy__(self, memo):
@@ -162,8 +166,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
       uncertainty is not in the residuals of the others, and comparing the walkers does not show
       whether it has converged. The log and the store say so.
 
-    Under several MPI ranks, each rank samples its own walkers. The move keeps a full template for
-    each walker, and for a noise block a full noise matrix. The log says how much that is.
+    Under several MPI ranks, each rank samples its own walkers.
 
     Args:
         name: Name of the branch, and of the move. The names of the ready-made branches are taken.
@@ -180,6 +183,10 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         anchor (int, optional): See above.
         walkers_per_visit (int, optional): Sample at most so many walkers in one iteration, those
             whose turn it is, to save time. Default: all.
+        keep_templates: Keep the last template of each walker, and for a noise block its last matrix.
+            They are used again if the parameters are the same to the last bit, which saves one call
+            of ``state_from_parameters`` for each step. The log says how much memory it takes. With
+            ``False`` nothing is kept.
         every: Run the move in every ``every``-th iteration of its stage.
 
     Attributes:
@@ -189,7 +196,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
     adds_branch = True
 
     def __init__(self, name, block, settings=None, *, data_domain=None, channels=None, parameters=None,
-                 priors=None, anchor=None, walkers_per_visit=None, every=1):
+                 priors=None, anchor=None, walkers_per_visit=None, keep_templates=True, every=1):
         if name in STOCK_BRANCHES:
             raise ValueError(f"{name!r} is the name of a ready-made branch. Choose another name.")
         if walkers_per_visit is not None and walkers_per_visit < 1:
@@ -201,20 +208,24 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         self.data_domain, self.channels = data_domain, channels
         self.parameters, self.priors = parameters, priors
         self.anchor, self.walkers_per_visit = anchor, walkers_per_visit
+        self.keep_templates = bool(keep_templates)
         self.role = None
         self._own_branch = None             # whether this move has added its branch
+        self._no_signal = False             # a noise block without a signal: its branch has no signal_gen
         self._columns = self._reference = None
         self._drop_run()
 
     def _drop_run(self):
-        self._containers = self._noise_parts = None
+        self._containers = self._stopped_in = None
+        self._noise_blocks = {}
         self._first = 0                     # global number of the first walker of this process
-        self._blocks, self._held, self._rows = [], [], []   # one entry for each walker of this process
+        self._blocks = []                   # one entry for each walker of this process
+        self._kept = {}                     # parameters -> the state that was made from them
 
     def __getstate__(self):
         state = super().__getstate__()
-        state.update(_containers=None, _noise_parts=None, _blocks=[], _held=[], _rows=[], _reference=None,
-                     fanout=None)
+        state.update(_containers=None, _stopped_in=None, _noise_blocks={}, _blocks=[], _kept={},
+                     _reference=None, fanout=None)
         return state
 
     def fanout_temperature_controls(self):
@@ -235,6 +246,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         if self._own_branch is None:
             self._own_branch = self.branch not in fit.branches
 
+        self._no_signal = False
         self._reference, spare = self._spare_block(fit.general.nwalkers)
         self.role = self._reference.role
         if self.role == "noise":
@@ -251,11 +263,12 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             else:
                 arguments = (dict(self.parameters), self._zero()), {}
             returned = getattr(self._reference, method)(*arguments[0], **arguments[1])
-            first = self._checked(self._reference, method, returned)
+            first = self._checked(self._reference, method, returned, copy=True)
         except Exception as error:
             raise BlockError(f"Block {self.name!r}: {method}() failed when the fit asked for the names of the "
                              f"parameters. {type(error).__name__}: {error}") from error
         self._columns = Columns(first.parameters)
+        self._no_signal = self.role == "noise" and first.template is None
         names = self._columns.names or [NO_PARAMETERS]
 
         if self.role == "noise":
@@ -271,6 +284,9 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
                 raise ValueError(
                     f"The branch {self.branch!r} has {fit.branches[self.branch].ndim} parameter(s), and the "
                     f"block has {len(names)}: {', '.join(names)}.")
+            if fit.branches[self.branch].signal_gen is None:
+                raise ValueError(f"The branch {self.branch!r} needs a signal_gen, as the fit subtracts the "
+                                 "templates at the start. fit.add_block makes the branch with one.")
             return
         from eryn.priors import ProbDistContainer
 
@@ -282,7 +298,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             self.branch, ndim=len(names), ntemps=1, moves=[],
             priors=self.priors or ProbDistContainer(dict(zip(names, map(StartValue, row)))),
             injection=None if self.priors is None else row[None],
-            signal_gen=None if first.template is None else _Template(self),
+            signal_gen=None if self._no_signal else _Template(self),
             sub_state=ExternalBlockState, sub_backend=ExternalBlockHDFBackend)
 
     def _as_block(self, block):
@@ -357,7 +373,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
     # -- when the run is prepared -----------------------------------------------
 
     def setup(self, ctx):
-        """Make the blocks, and give each walker its first state, or the one of the store.
+        """Make the blocks, and give each walker its first state, or go on from the one of the store.
 
         Raises:
             BlockError: The block stopped with an error, or what it returned is not valid.
@@ -370,7 +386,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         if several and ctx.layout.replica_mode:
             raise NotImplementedError(f"Block {self.name!r} cannot run when several ranks share a walker "
                                       "(ranks_per_block, GF_GPU_ROUTING).")
-        sub = ctx.state.sub_states.get(self.branch)
+        state, sub = ctx.state, ctx.state.sub_states.get(self.branch)
         if not isinstance(sub, ExternalBlockState):
             raise TypeError(
                 f"The branch {self.branch!r} does not keep the random numbers of its block. Use "
@@ -380,37 +396,44 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         self.fanout_branches = [self.branch]
         self.install_walker_fanout(ctx.curr)
         self._containers, n = ctx.acs, len(ctx.acs)
-        self._first = int(ctx.layout.block_of(ctx.rank)[0]) if several else 0
-        self._share_noise(ctx)
+        self._first = first = int(ctx.layout.block_of(ctx.rank)[0]) if several else 0
+        self._find_noise_blocks(ctx)
         self._blocks, how = self._make_blocks(n)
-        self._held, self._rows = [None] * n, [None] * n
 
-        here = slice(self._first, self._first + n)
         seed = None if sub.streams.any(axis=1).all() else self._seed(ctx)
-        self._take_out(ctx.state)
         for w in self._own_walkers():
-            self._start(w, ctx.state, sub, seed)
+            self._start(w, state, sub, seed)
         if several:
-            rows = ctx.fanout.allgather_walker_vector(ctx.state.branches[self.branch].coords[0, here, 0])
+            here = slice(first, first + n)
+            rows = ctx.fanout.allgather_walker_vector(state.branches[self.branch].coords[0, here, 0])
             sub.streams[:] = ctx.fanout.allgather_walker_vector(sub.streams[here])
-            self._write(ctx.state, sub, slice(None), rows)
+            self._write(state, sub, slice(None), rows)
         sub.state_from_walker[:] = np.arange(sub.nwalkers) if self.anchor is None else self.anchor
         if self.role == "noise":
+            for w in range(n):
+                with self._device(w):
+                    own = self._state_of(w, self._row_in(state, first + w))
+                    self._containers[w].sens_mat = self._whole_noise(w, state, first + w, own)
             self._containers.reset_linear_psd_arr()
-        self._check_round_trip()
+        self._forget(state, first)
         if getattr(self.given.block, "stateless", False) and self.given.is_object:
-            self._look_for_hidden_state()
+            self._look_for_hidden_state(state)
+            self._forget(state, first)
         self._report(how)
         return None
 
-    def _share_noise(self, ctx):
-        """``{noise block: {walker: matrix}}``, one for all blocks of a run; empty without noise blocks."""
-        if not hasattr(ctx.acs, "noise_of_blocks"):
+    def _find_noise_blocks(self, ctx):
+        """``{name: move}`` of the noise blocks of this run, one for all blocks; empty without any.
+
+        The move is ``None`` as long as its walkers have no state.
+        """
+        if not hasattr(ctx.acs, "noise_blocks"):
             moves = [move for stage in ctx.recipe.stages for move in stage.moves]
-            ctx.acs.noise_of_blocks = {
-                move.branch: {} for move in moves
-                if isinstance(move, ExternalBlockMove) and move.role == "noise"}
-        self._noise_parts = ctx.acs.noise_of_blocks
+            ctx.acs.noise_blocks = {move.branch: None for move in moves
+                                    if isinstance(move, ExternalBlockMove) and move.role == "noise"}
+        self._noise_blocks = ctx.acs.noise_blocks
+        if self.role == "noise":
+            self._noise_blocks[self.branch] = self
 
     def _make_blocks(self, n):
         """One entry for each walker of this process, and how they were made, in words."""
@@ -435,32 +458,23 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             seed = ctx.fanout.clock.get("seed_base", seed)
         return int(np.random.randint(2**31)) if seed is None else int(seed)
 
-    def _take_out(self, state):
-        """Put back the templates that the fit has subtracted when it made the residuals."""
-        for w, container in enumerate(self._containers):
-            if self.branch in (container.model_names or ()):
-                row = state.branches[self.branch].coords[0, self._first + w]
-                with self._device(w):
-                    container.data.arr[:] += container.build_template({self.branch: row}).arr
-
     def _start(self, w, state, sub, seed):
-        """The first state of walker ``w`` of this process, or the one that the store has for it."""
+        """The first call of the block for walker ``w`` of this process.
+
+        The fit has made the residuals with the parameters in ``state``. In a new run those are only
+        an example, and the block chooses others. On a restart they stay, and the call gives the block
+        the chance to set itself up.
+        """
         at = self._first + w
         new_run = not sub.streams[at].any()
         if new_run:
             sub.streams[at] = _words(first_generator(seed, self.branch, at))
-        row = state.branches[self.branch].coords[0, at, 0].copy()
-        with self._device(w):
-            residual = self._without_block(w)
-            # on a restart as well: it gives the block the chance to set itself up
-            new, words = self._call(w, "initial_sample", residual, sub.streams[at])
-            if new_run and self._own_branch:
-                sub.streams[at] = words
-                row = self._row(new.parameters)
-            else:
-                new = self._rebuild(self._blocks[w], row, w)
-            self._adopt(w, new, residual, row)
-        self._write(state, sub, at if self.anchor is None else slice(None), row)
+        if new_run and self._own_branch:
+            self._step(w, "initial_sample", state, sub, self._first)
+        else:
+            with self._device(w):
+                self._call(w, "initial_sample", self._residual_without_block(w, state, at),
+                           self._noise_for(w, state, at), sub.streams[at])
 
     # -- one iteration ----------------------------------------------------------
 
@@ -471,47 +485,34 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             tuple: ``(state, accepted)``, the state that it was given and whether a walker moved.
 
         Raises:
-            BlockError: See there. The walkers before this one have made their step, and this one and
-                those after it have not.
+            BlockError: See there. The walkers before this one have made their step, in ``state`` and
+                in the residuals. This one and those after it have not.
         """
+        if self._stopped_in is not None and self._stopped_in is not state:
+            raise BlockError(
+                f"An iteration stopped with an error in block {self.name!r}. The residuals are ahead of "
+                "the state from which the fit wants to go on now. Call fit.prepare() again. It goes on "
+                "from the last stored iteration.")
+        self._stopped_in = state            # until this has come to its end
         sub, accepted = state.sub_states[self.branch], np.zeros(np.shape(state.log_like))
-        self._follow(state)
         try:
             for w in self._turn(sub):
-                before = self._rows[w]
-                row = self._visit(w, sub)
+                before = self._row_in(state, w)
+                after = self._step(w, "sample", state, sub, 0)
                 who = w if self.anchor is None else slice(None)
-                self._write(state, sub, who, row)
                 sub.visits[who] += 1
-                accepted[0, who] = not np.array_equal(row, before, equal_nan=True)
+                accepted[0, who] = not np.array_equal(after, before, equal_nan=True)
+            self._stopped_in = None
         finally:
+            self._forget(state, 0)
             if self.role == "noise":
                 self._containers.reset_linear_psd_arr()
             state.log_like[:] = asnumpy(self._containers.likelihood(complex=False))[None, :]
         return state, accepted
 
     def _own_walkers(self):
-        """The walkers that have a state of their own, in this process."""
+        """The walkers that the block samples, in this process."""
         return range(len(self._containers)) if self.anchor is None else [self.anchor]
-
-    def _follow(self, state):
-        """Take over the parameters in ``state``, where somebody else has changed them.
-
-        This happens when a step ended with an error and the run went on, or in a loop over
-        ``fit.sample()``. What is subtracted is still the template that is kept here.
-        """
-        for w in self._own_walkers():
-            row = state.branches[self.branch].coords[0, w, 0].copy()
-            if not np.array_equal(row, self._rows[w], equal_nan=True):
-                with self._device(w):
-                    self._adopt(w, self._rebuild(self._blocks[w], row, w), self._without_block(w), row)
-
-    def _without_block(self, w):
-        """A copy of the residual of walker ``w`` with the template of this block put back."""
-        residual, held = new_signal(self._containers[w].data.arr, self._grid), self._held[w]
-        if held is not None and held.template is not None:
-            residual.arr[:] += held.template.arr
-        return residual
 
     def _turn(self, sub):
         """The walkers to sample now."""
@@ -520,27 +521,60 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         # those with the fewest steps: this does not depend on where the chains are
         return np.sort(np.argsort(sub.visits, kind="stable")[:self.walkers_per_visit])
 
-    def _visit(self, w, sub):
-        """One step of walker ``w``. Returns the row of its new parameters."""
+    def _step(self, w, method, state, sub, offset):
+        """One call of the block for walker ``w``, and what follows from it for the fit.
+
+        Args:
+            w: The walker, as this process counts them.
+            method: ``"initial_sample"`` or ``"sample"``.
+            state: The state. Walker ``w`` is number ``offset + w`` in it.
+            sub: The sub-state of the branch.
+            offset: See ``state``.
+
+        Returns:
+            np.ndarray: The new parameters.
+        """
+        at = offset + w
         with self._device(w):
-            residual = self._without_block(w)
-            new, words = self._call(w, "sample", residual, sub.streams[w], self._held[w].copy())
-            row = self._row(new.parameters)
-            self._adopt(w, new, residual, row)
-        sub.streams[w] = words
+            current = self._state_of(w, self._row_in(state, at))
+            row, words = self._call(
+                w, method, self._residual_without_block(w, state, at), self._noise_for(w, state, at),
+                sub.streams[at], *([] if method == "initial_sample" else [current.copy()]))
+        changes = []
+        for v in [w] if self.anchor is None else range(len(self._containers)):
+            with self._device(v):
+                new, residual = self._state_of(v, row), self._residual_without_block(v, state, offset + v)
+                if new.template is not None:
+                    residual.arr[:] -= new.template.arr
+                noise = None if new.noise is None else self._whole_noise(v, state, offset + v, new)
+                changes.append((v, residual.arr, noise))
+        # the block has no part in this any more, so it happens as a whole
+        for v, residual, noise in changes:
+            self._containers[v].data.arr[:] = residual
+            if noise is not None:
+                self._containers[v].sens_mat = noise
+        self._write(state, sub, at if self.anchor is None else slice(None), row)
+        sub.streams[at] = words
+        self._forget(state, offset)
         return row
 
-    def _call(self, w, method, residual, words, *current):
+    def _call(self, w, method, residual, noise, words, *current):
         """One call of the block for walker ``w``. Changes nothing of the fit.
 
         Returns:
-            tuple: The checked state, and the random generator as the block has left it.
+            tuple: The parameters that the block returned, and the random generator as it has left it.
         """
         block, rng = self._blocks[w], _generator(words)
         try:
-            returned = getattr(block, method)(
-                new_signal(residual.arr, self._grid), self._noise_for(w), *current, rng=rng)
-            return self._checked(block, method, returned), _words(rng)
+            returned = getattr(block, method)(residual, noise, *current, rng=rng)
+            returned = self._checked(block, method, returned)
+            row = self._row(returned.parameters)
+            if self._differ(returned, self._state_of(w, row)):
+                raise ValueError("state_from_parameters() does not give the signal or the noise again "
+                                 f"that came with these parameters (to {ROUND_TRIP:g})")
+            return row, _words(rng)
+        except BlockError:
+            raise
         except Exception as error:
             raise self._error(w, method, error) from error
 
@@ -548,33 +582,71 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         return BlockError(f"Block {self.name!r}, walker {self._first + w}: {method}() failed, and the "
                           f"walker stays as it was. {type(error).__name__}: {error}")
 
-    def _noise_for(self, w):
-        """A copy of the noise for walker ``w``: all of it, or for a noise block what the others give."""
-        if not self._noise_parts:
-            return new_matrix(self._containers[w].sens_mat.sens_mat, self._grid)
-        own = self.branch if self.role == "noise" else None
-        parts = [part[w] for name, part in self._noise_parts.items() if name != own and w in part]
-        return SensitivityMatrix(self._grid, sum(parts)) if parts else None
+    # -- what belongs to parameters ---------------------------------------------
 
-    def _adopt(self, w, new, residual, row):
-        """Take ``new`` over. ``residual`` has the template of the block in it still.
+    def _row_in(self, state, at):
+        """The parameters that ``state`` has for its walker ``at``. They are the only record."""
+        return state.branches[self.branch].coords[0, at, 0].copy()
 
-        The block has no part in this any more, so it happens as a whole.
+    def _state_of(self, w, row):
+        """The signal and the noise of the parameters ``row``, on the device of walker ``w``.
+
+        Everything that is subtracted or put back comes from here, and so from the parameters alone.
+        What is kept is used again only if the parameters are the same to the last bit.
         """
-        for v in [w] if self.anchor is None else range(len(self._containers)):
-            container, held = self._containers[v], self._held[v]
-            live = container.data.arr
-            if v == w:
-                live[:] = residual.arr
-            elif held is not None and held.template is not None:
-                live[:] += held.template.arr
-            if new.template is not None:
-                live[:] -= new.template.arr
-            self._held[v], self._rows[v] = new, row
-            if new.noise is not None:
-                self._noise_parts[self.branch][v] = new.noise.sens_mat
-                container.sens_mat = SensitivityMatrix(
-                    self._grid, sum(part[v] for part in self._noise_parts.values() if v in part))
+        key = self._key(w, row)
+        if key not in self._kept:
+            try:
+                self._kept[key] = self._rebuild(row)
+            except Exception as error:
+                raise self._error(w, "state_from_parameters", error) from error
+        return self._kept[key]
+
+    def _key(self, w, row):
+        c = self._containers
+        return None if c.gpus is None else int(c.gpu_map[w]), row.tobytes()
+
+    def _forget(self, state, offset):
+        """Keep what belongs to the parameters in ``state``, to save the next call; or nothing."""
+        for move in {self, *filter(None, self._noise_blocks.values())}:
+            walkers = range(len(move._containers) if move.keep_templates else 0)
+            now = {move._key(w, move._row_in(state, offset + w)) for w in walkers}
+            move._kept = {key: kept for key, kept in move._kept.items() if key in now}
+
+    def _rebuild(self, row):
+        """The state with the parameters ``row``, made by ``state_from_parameters``."""
+        block, method = self._reference, "state_from_parameters"
+        return self._checked(block, method, block.state_from_parameters(
+            self._columns.parameters(row), self._zero()), copy=True)
+
+    def _residual_without_block(self, w, state, at):
+        """A copy of the residual of walker ``w``, with the template of its parameters put back."""
+        residual = new_signal(self._containers[w].data.arr, self._grid)
+        template = self._state_of(w, self._row_in(state, at)).template
+        if template is not None:
+            residual.arr[:] += template.arr
+        return residual
+
+    def _noise_for(self, w, state, at):
+        """A copy of the noise for walker ``w``: all of it, or for a noise block what the others give."""
+        if self.role == "noise":
+            others = self._noise_of_others(w, state, at)
+            return SensitivityMatrix(self._grid, sum(others)) if others else None
+        if self._noise_blocks and not any(self._noise_blocks.values()):
+            return None             # there will be noise blocks, and none has a state yet
+        return new_matrix(self._containers[w].sens_mat.sens_mat, self._grid)
+
+    def _noise_of_others(self, w, state, at):
+        """The matrices of the other noise blocks, from their parameters in ``state``."""
+        return [move._state_of(w, move._row_in(state, at)).noise.sens_mat
+                for move in self._noise_blocks.values() if move not in (None, self)]
+
+    def _whole_noise(self, w, state, at, own):
+        """The noise of walker ``w``: what the other noise blocks give, and the state ``own`` of this one."""
+        return SensitivityMatrix(
+            self._grid, sum([*self._noise_of_others(w, state, at), own.noise.sens_mat]))
+
+    # -- small things -----------------------------------------------------------
 
     def _write(self, state, sub, who, row):
         """Write the parameters of walkers ``who`` into the state and the sub-state."""
@@ -582,31 +654,23 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             target.coords[:, who, 0] = row
             target.inds[:, who, 0] = True
 
-    # -- small things -----------------------------------------------------------
-
     def _device(self, w):
         c = self._containers
         return device_context(c.xp, None if c.gpus is None else c.gpu_map[w])
 
     def _zero(self):
-        return WDMSignal(self._grid.xp.zeros((self._nchannels, *self._grid.basis_shape_active)), self._grid)
+        shape = (self._nchannels, *self._grid.basis_shape_active)
+        return WDMSignal(self._grid.xp.zeros(shape), self._grid)
 
     def _row(self, parameters):
         return self._columns.row(parameters) if self._columns.names else np.zeros(1)
 
-    def _checked(self, block, method, returned):
-        return checked_state(returned, f"{method}()", block.role, self._grid, self._nchannels, self._columns)
-
-    def _rebuild(self, block, row, w=None):
-        """The state with the parameters ``row``, made by ``state_from_parameters``."""
-        method = "state_from_parameters"
-        try:
-            return self._checked(block, method, block.state_from_parameters(
-                self._columns.parameters(row), self._zero()))
-        except Exception as error:
-            if w is None:
-                raise
-            raise self._error(w, method, error) from error
+    def _checked(self, block, method, returned, copy=False):
+        state = checked_state(returned, f"{method}()", block.role, self._grid, self._nchannels,
+                              self._columns, copy=copy)
+        if state.template is not None and self._no_signal:
+            raise ValueError(f"{method}() returned a signal, and the first state of this block had none")
+        return state
 
     @staticmethod
     def _differ(one, other) -> bool:
@@ -621,32 +685,22 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
                 return True
         return False
 
-    def _check_round_trip(self):
-        """The store has parameters only, so the block must make the same state from them again."""
-        w = 0 if self.anchor is None else self.anchor
-        with self._device(w):
-            again = self._rebuild(self._blocks[w], self._rows[w], w)
-            if self._differ(self._held[w], again):
-                raise BlockError(
-                    f"Block {self.name!r}, walker {self._first + w}: state_from_parameters() does not give "
-                    f"the signal or the noise again that came with these parameters (to {ROUND_TRIP:g}). A "
-                    "restart would go on with another state.")
-
-    def _look_for_hidden_state(self):
+    def _look_for_hidden_state(self, state):
         """Two equal calls, with a call for another walker in between, must give the same."""
         last = len(self._containers) - 1
 
         def step(w, seed):
-            words = _words(np.random.default_rng(seed))
+            at, words = self._first + w, _words(np.random.default_rng(seed))
             with self._device(w):
-                residual = self._without_block(w)
-                return (self._call(w, "initial_sample", residual, words)[0],
-                        self._call(w, "sample", residual, words, self._held[w].copy())[0])
+                given = [(self._residual_without_block(w, state, at), self._noise_for(w, state, at))
+                         for _ in range(2)]
+                current = self._state_of(w, self._row_in(state, at)).copy()
+                return (self._call(w, "initial_sample", *given[0], words)[0],
+                        self._call(w, "sample", *given[1], words, current)[0])
 
         before, _, after = step(0, 1), step(last, 2), step(0, 1)
-        for method, one, other in zip(("initial_sample", "sample"), before, after):
-            a, b = self._row(one.parameters), self._row(other.parameters)
-            if self._differ(one, other) or not np.allclose(a, b, rtol=ROUND_TRIP, atol=0.0, equal_nan=True):
+        for method, a, b in zip(("initial_sample", "sample"), before, after):
+            if not np.allclose(a, b, rtol=ROUND_TRIP, atol=0.0, equal_nan=True):
                 raise BlockError(
                     f"Block {self.name!r} says that it is stateless, and it is not: two calls of "
                     f"{method}() with the same arguments and the same random numbers gave different "
@@ -655,12 +709,13 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
 
     def _report(self, how):
         """Say in the log which object samples which walker, and what it costs."""
-        arrays = {id(array): array.nbytes for held in self._held for array in _arrays(held)}
-        n, mb = len(self._held), sum(arrays.values()) / 1e6
-        logger.info(
-            "block %r (%s), walkers %d to %d: %s. Full templates and noise matrices that stay in memory: "
-            "%.3g MB, %.3g MB for each walker. What the block itself keeps comes on top, for each object.",
-            self.name, self.role, self._first, self._first + n - 1, how, mb, mb / n)
+        n = len(self._containers)
+        mb = sum(a.nbytes for kept in self._kept.values() for a in _arrays(kept)) / 1e6
+        memory = (f"Full templates and noise matrices that stay in memory, to save time: {mb:.3g} MB, "
+                  f"{mb / n:.3g} MB for each walker (keep_templates=False: none)" if self.keep_templates
+                  else "No template stays in memory")
+        logger.info("block %r (%s), walkers %d to %d: %s. %s. What the block itself keeps comes on top, for "
+                    "each object.", self.name, self.role, self._first, self._first + n - 1, how, memory)
         if self.anchor is not None:
             logger.warning(
                 "block %r is SHARED (anchor=%d): it samples walker %d alone, and all walkers use this "

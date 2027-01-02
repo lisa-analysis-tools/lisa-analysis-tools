@@ -118,8 +118,10 @@ varying number of leaves, or with a sub-state. `moves=[]` turns it off.
 A move can add the branch that it samples itself: `Move.adds_branch` is true, and
 `Move.before_build(fit, general)` is called by `fit.build()` when the data are loaded.
 `ExternalBlockMove` (`moves/externalblock.py`, made by `fit.add_block`) does this, because the
-parameters of a block are known only when it has been asked for its first state. Its template is
-added back and subtracted by the move and is kept for each walker; nobody else may change it.
+parameters of a block are known only when it has been asked for its first state. The parameters in
+the state are the record: the move makes the template from them, adds it back, and subtracts the one
+of the new parameters. It may keep the last templates (`keep_templates`), to save time. Another move
+may change the branch with `branch_view`.
 
 ## The three classes
 
