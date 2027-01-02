@@ -140,7 +140,7 @@ Use a new folder for each new run. A fit that finds an earlier run in its folder
 
 ## What samples your source
 
-You named no move, so the fit uses its default, `SliceMove`. It has no settings. At each
+You named no operator, so the fit uses its default, `SliceMove`. It has no settings. At each
 iteration it updates every source of every walker once per parameter, by slice sampling: it
 draws a new point on a line through the present one, among the points that are probable enough.
 The lines follow the differences between the walkers, which adapts them to the shape and the
@@ -151,28 +151,28 @@ sampler, not a search: started far away, it may never find the source. Points wh
 template function fails should raise `lisatools.utils.exceptions.WaveformDomainError`; they are
 then rejected.
 
-To use your own sampler, pass `moves=[...]`. [Three ways in](three_ways_in.md) shows how, and
+To use your own sampler, pass `operators=[...]`. [Three ways in](three_ways_in.md) shows how, and
 also how to change the residual before the first iteration.
 
 ## What is awkward today
 
 - **The template cannot ask the fit for its grid.** It is handed over before the fit is built,
   so the grid is written out twice, here in `N` and `DT`.
-- **The default move and your functions have no temperature ladder.** All temperatures share one
+- **The default operator and your functions have no temperature ladder.** All temperatures share one
   residual per walker, so use `ntemps=1`.
-- **The number of sources is fixed for the default move.** A changing number needs a move of
-  your own.
-- **With several MPI ranks, a function sees only some walkers,** and the default move stops with
+- **The number of sources is fixed for the default operator.** A changing number needs an operator
+  of your own.
+- **With several MPI ranks, a function sees only some walkers,** and the default operator stops with
   an error. Use one process and `fit.sample()`. See
-  [Ranks and GPUs in a proposal](ranks_and_gpus.md).
-- **Branches must be added before the run starts.** Moves can be added while it is running.
+  [Ranks and GPUs in an operator](ranks_and_gpus.md).
+- **Branches must be added before the run starts.** Operators can be added while it is running.
 
 ## When this is not enough
 
 For a source that needs temperature ladders, its own stored quantities, or proposals shaped by
 the information matrix, use the machinery that the massive black holes and EMRIs use. You
-write a settings class, a small state class and a move built on `SingleSourcePEBuilder`. LATW
+write a settings class, a small state class and an operator built on `SingleSourcePEBuilder`. LATW
 tutorial 02, sections 5.1 to 5.3, does this from start to finish and has been run. The page
-"Stock global fits: stages vs. moves" explains stages, moves and their order.
+"Stock global fits: stages vs. operators" explains stages, operators and their order.
 
 If you would like your source to become part of lisatools, open an issue before you start.

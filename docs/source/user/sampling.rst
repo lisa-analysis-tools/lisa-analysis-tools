@@ -26,7 +26,7 @@ GB F-statistic birth proposals
 -------------------------------
 
 The grid fit (:mod:`lisatools.sampling.fstat_gridfit`) and the proposal distributions built
-from it (:mod:`lisatools.sampling.fstat_proposal`), used by the GB ``rj_fstat_*`` moves.
+from it (:mod:`lisatools.sampling.fstat_proposal`), used by the GB ``rj_fstat_*`` operators.
 
 .. automodule:: lisatools.sampling.fstat_gridfit
     :members:
@@ -44,7 +44,7 @@ GB proposal bases
 ------------------
 
 The observable basis of the GB in-model proposals (``GB_INMODEL_PROPOSAL=observable``) and the
-ridge-Gibbs fiber move for the ``(Mc, ratio, distance)`` degeneracy (``GB_RIDGE_GIBBS=1``).
+ridge-Gibbs fiber operator for the ``(Mc, ratio, distance)`` degeneracy (``GB_RIDGE_GIBBS=1``).
 
 .. automodule:: lisatools.sampling.gb_observable_basis
     :members:
@@ -78,7 +78,7 @@ Ladders and stopping
 Inner moves (``lisatools.sampling.moves``)
 -------------------------------------------
 
-The inner moves of the MBH / EMRI / SOBBH add/remove moves: the eigen-axis move with a
+The moves inside the MBH / EMRI / SOBBH add/remove operators: the eigen-axis move with a
 wider-step share, the cross-walker difference jump, and the MBH sky-mode hops with the
 LISA-frame proposal map (``MBH_PROPOSAL_FRAME=lisa``, the default).
 

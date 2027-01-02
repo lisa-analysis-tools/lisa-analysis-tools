@@ -1760,6 +1760,9 @@ _add("{BRANCH}_CHECK_LL_EVERY", int, None,
 _add("{BRANCH}_CHECK_LL_TOL", float, {"MBH": 0.5, "EMRI": 1.0, "SOBBH": 0.5}, "With it: the largest difference.")
 _add("{BRANCH}_CHECK_LL_MM", float, {"EMRI": 3e-4}, "With it: also allow this share of the SNR squared.")
 _add("ADDREMOVE_ROUNDTRIP", FLAG, None, "Check that subtracting a source and adding it again changes nothing.")
+_add("GF_RESIDUAL_CHECK", float, 0.0,
+     "Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the "
+     "largest number in the data; another number: to this fraction. Slow.")
 _add("GF_SUBSTATE_CHECK", FLAG, 1, "Check after each move that the two copies of the cold chain are the same.")
 _add("GB_CELL_LL_CREDIT", FLAG, 1,
      "Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the "

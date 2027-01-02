@@ -212,10 +212,15 @@
     lisaLT
 [experimental] lisatools.globalfit
     FunctionMove
+    FunctionOperator
     Move
     MoveBuildContext
+    Operator
+    OperatorBuildContext
     Recipe
     Stage
+    SubBand
+    SubBands
     branch_view
 [experimental] lisatools.globalfit.api
     BranchDeclaration
@@ -270,8 +275,10 @@
     add_block
     add_branch
     add_move
+    add_operator
     build
     list_moves
+    list_operators
     remove_branch
     run
     sample

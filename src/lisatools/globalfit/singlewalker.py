@@ -216,9 +216,9 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
             self._columns[name] = columns
             if columns.names and self._branch(name) not in self.branches:
                 self._add_block_branch(name, columns)
-        if "blocks" not in self.recipe.move_names():
+        if "blocks" not in self.recipe.operator_names():
             # a function, because copies of the settings must not copy the fit
-            self.add_move(lambda model, state: self._cycle(model, state), name="blocks")
+            self.add_operator(lambda model, state: self._cycle(model, state), name="blocks")
 
         self._check_store(general.main_file_path)
         run = super().prepare(comm)
@@ -253,9 +253,9 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
 
         branch = self._branch(name)
         self.add_branch(
-            branch, ndim=len(start), signal_gen=template, moves=[],
+            branch, ndim=len(start), signal_gen=template, operators=[],
             priors=ProbDistContainer(dict(zip(columns.names, map(StartValue, start)))))
-        self._info_branches.remove(branch)  # it needs no move of its own: "blocks" moves them all
+        self._info_branches.remove(branch)  # it needs no operator of its own: "blocks" samples them all
 
     def _from_row(self, name, row) -> BlockState:
         returned = self._blocks[name].state_from_parameters(
@@ -274,7 +274,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
     # -- one cycle ------------------------------------------------------------
 
     def _cycle(self, model, state):
-        """The move of this fit: every block once."""
+        """The operator of this fit: every block once."""
         before = self._states, self._rng
         self._states = dict(self._states)
         try:

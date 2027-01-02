@@ -59,7 +59,7 @@ import numpy as np
 from lisatools.utils.constants import YRSID_SI
 
 from ....engine import GeneralSetup, Settings
-from ....moves import Move, MoveBuildContext
+from ....moves import Operator, OperatorBuildContext
 from ....recipe import MOJITO_REFERENCE_TIME, Recipe, Stage
 from ...base import env_default, env_resolve
 from ..emri import EMRISetup
@@ -297,7 +297,7 @@ class FullYearCombinedGlobalFit(EreborFit):
             fit = erebor.get_stock("full_year_combined", data_mode="synthetic",
                                    tobs_target=30 * 86400.0)
             # default ids are EMRI [1] only, so full_pe keeps just emri_pe
-            print(fit.list_moves())
+            print(fit.list_operators())
             fit.build()
             fit.run()
     """
@@ -345,7 +345,7 @@ class FullYearCombinedGlobalFit(EreborFit):
             if gs.n_injections[cls] == 0 and branch in self._branch_names:
                 self.remove_branch(branch)
                 for stage in self.recipe.stages:
-                    stage.moves = [m for m in stage.moves if m.branch != branch]
+                    stage.operators = [m for m in stage.operators if m.branch != branch]
 
     # -- default blocks -------------------------------------------------------
 
@@ -370,10 +370,10 @@ class FullYearCombinedGlobalFit(EreborFit):
                     # before the ~25-minute MBH and ~37-minute EMRI proposals
                     # put the iteration at risk. Move order is not a sampling
                     # statement; any order is a valid MH cycle.
-                    moves=[
-                        Move("sobbh_pe", branch="sobbh"),
-                        Move("mbh_pe", branch="mbh"),
-                        Move("emri_pe", branch="emri"),
+                    operators=[
+                        Operator("sobbh_pe", branch="sobbh"),
+                        Operator("mbh_pe", branch="mbh"),
+                        Operator("emri_pe", branch="emri"),
                     ],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
@@ -666,11 +666,11 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
             "branch — build through FullYearCombinedGlobalFit.build()."
         )
 
-    stock_moves = build_source_moves(curr, acs, priors, state, cfg)
+    stock_operators = build_source_moves(curr, acs, priors, state, cfg)
 
-    ctx = MoveBuildContext(
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves=stock_moves,
+        priors=priors, state=state, stock_operators=stock_operators,
         ntemps=ntemps, nwalkers=nwalkers,
     )
     recipe.setup(ctx)

@@ -1276,7 +1276,7 @@
   "recipe": [
    {
     "kind": "gb_search",
-    "moves": [
+    "operators": [
      "vgb_pe",
      "rj_warm_search",
      "in_model"
@@ -1285,14 +1285,14 @@
    },
    {
     "kind": "search",
-    "moves": [
+    "operators": [
      "source_joint_search"
     ],
     "stage": "source_search"
    },
    {
     "kind": "gb_search",
-    "moves": [
+    "operators": [
      "vgb_pe",
      "rj_warm_search",
      "in_model",
@@ -1310,7 +1310,7 @@
    },
    {
     "kind": "gb_search",
-    "moves": [
+    "operators": [
      "vgb_pe",
      "rj_warm_search",
      "in_model",
@@ -1329,7 +1329,7 @@
    },
    {
     "kind": "pe",
-    "moves": [
+    "operators": [
      "psd_pe",
      "galfor_pe",
      "sobbh_pe",

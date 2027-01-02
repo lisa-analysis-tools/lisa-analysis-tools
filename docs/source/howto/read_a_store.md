@@ -52,7 +52,7 @@ def line(log10_amp, f_mhz):
     return TDSignal(10**log10_amp * np.sin(phases), GRID)
 
 
-def line_move(model, state):
+def line_operator(model, state):
     accepted = np.zeros(state.log_like.shape, dtype=bool)
     for w, residual in enumerate(model.analysis_container_arr):
         now = state.branches["line"].coords[0, w, 0]
@@ -76,7 +76,7 @@ fit.general.min_freq = 2e-3                       # without the lowest layer, wh
 fit.general.orbits = fit.general.gpu_orbits = EqualArmlengthOrbits(dt=600.0)
 fit.general.unequal_arm = False                   # three arms of one constant length
 fit.psd.log_sampling = True
-fit.add_branch("line", ndim=2, signal_gen=line, injection=TRUTH[None, :], moves=[line_move],
+fit.add_branch("line", ndim=2, signal_gen=line, injection=TRUTH[None, :], operators=[line_operator],
                priors=ProbDistContainer({"log10_amp": UniformDistribution(-23.0, -20.0),
                                          "f_mhz": UniformDistribution(3.0, 5.0)}))
 fit.build()
@@ -239,7 +239,7 @@ only for some iterations, to save space. `run["gb"].kept_iterations()` lists the
 
 For sources, ask for the signal-to-noise ratio: `samples(inner_products=True)` adds the columns
 `d_h` and `h_h`, and the square root of `h_h` is the optimal ratio. Branches that you added
-yourself do not have them, and no `acceptance` either: count the accepted steps in your move.
+yourself do not have them, and no `acceptance` either: count the accepted steps in your operator.
 
 ## 5. The noise and the grid
 

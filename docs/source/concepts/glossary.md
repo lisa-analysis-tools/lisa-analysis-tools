@@ -16,17 +16,18 @@ works](how_the_global_fit_works.md) explains most of them in one story.
 | global fit | one fit of all signals and the noise together. LISA needs it because its signals overlap |
 | heterodyne | a fast way to compute a likelihood: compare with a reference template that is close, so that only slow differences remain |
 | information matrix | how sharply the likelihood falls off around a point. It gives good step sizes |
-| iteration | one round of all moves. After it, one row is written to the store |
+| iteration | one round of all operators. After it, one row is written to the store |
 | ladder | the set of temperatures of one kind of source |
 | `lite` | at the end of a name: a stock fit made small enough for a laptop, to try things out |
 | LATW | the LISA Analysis Tools Workshop: the tutorials |
 | leaf | a place for one source of a branch. It can be empty: a walker has more places for galactic binaries than binaries |
 | mojito | a set of simulated LISA data. lisatools reads its files with the extra `mojito` |
-| move | one update of the state: propose new values, then accept or reject them |
+| move | one proposal of a sampler inside an operator: new values, then accepted or rejected |
+| operator | the part of a fit that updates one kind of source, or the noise. It receives the state and the residuals, and generates the next state. Called a move before 2.0.0b1; the old names still work |
 | rank | one of the processes of a job. The word comes from MPI, with which they talk |
 | residual | the data minus the templates of all sources |
 | reversible jump (RJ) | steps that add or remove a source, so that the number of sources is measured too |
-| stage | a part of a run with its own list of moves, for example a search and then the measurement |
+| stage | a part of a run with its own list of operators, for example a search and then the measurement |
 | state | the present parameters of all walkers, with their likelihoods |
 | stock fit | a ready-made configuration. You change its settings instead of writing your own |
 | store | the HDF5 file into which a run writes its samples |

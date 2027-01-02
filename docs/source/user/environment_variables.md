@@ -2,7 +2,7 @@
 
 # Environment variables
 
-All 987 variables that change something in lisatools, from one list, the *register*
+All 988 variables that change something in lisatools, from one list, the *register*
 (`src/lisatools/utils/env_register.py`).
 
 **In a notebook or a script you do not need them.** A setting is an attribute of a fit there,
@@ -904,7 +904,7 @@ Read in `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/in_model.py`, `global
 
 ## Galactic binaries: checks and debugging
 
-Read in `chunked_het.py`, `globalfit/moves/addremovemove.py`, `globalfit/moves/emridirectmove.py`, `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/births.py`, `globalfit/moves/gb/diagnostics.py`, `globalfit/moves/gb/optional/caps.py`, `globalfit/moves/gb/passes.py`, `globalfit/moves/gb/search_control.py`, `globalfit/moves/gb/tempering.py`, `globalfit/moves/globalfitmove.py`, `globalfit/moves/mbhbatchedmove.py`, `globalfit/moves/psdmove.py`, `globalfit/moves/sobbhspecialmove.py`, `globalfit/recipe.py`, `globalfit/run.py`, `globalfit/stock/erebor/variants/gb_no_fg.py`.
+Read in `chunked_het.py`, `globalfit/branchview.py`, `globalfit/moves/addremovemove.py`, `globalfit/moves/emridirectmove.py`, `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/births.py`, `globalfit/moves/gb/diagnostics.py`, `globalfit/moves/gb/optional/caps.py`, `globalfit/moves/gb/passes.py`, `globalfit/moves/gb/search_control.py`, `globalfit/moves/gb/tempering.py`, `globalfit/moves/globalfitmove.py`, `globalfit/moves/mbhbatchedmove.py`, `globalfit/moves/psdmove.py`, `globalfit/moves/sobbhspecialmove.py`, `globalfit/recipe.py`, `globalfit/run.py`, `globalfit/stock/erebor/variants/gb_no_fg.py`.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -924,6 +924,7 @@ Read in `chunked_het.py`, `globalfit/moves/addremovemove.py`, `globalfit/moves/e
 | `MBH_CHECK_LL_TOL`<br>`EMRI_CHECK_LL_TOL`<br>`SOBBH_CHECK_LL_TOL` | MBH `0.5`<br>EMRI `1`<br>SOBBH `0.5`<br>*number* | With it: the largest difference. (*for debugging*) |
 | `EMRI_CHECK_LL_MM` | `0.0003`<br>*number* | With it: also allow this share of the SNR squared. (*for debugging*) |
 | `ADDREMOVE_ROUNDTRIP` | not set<br>*1 or 0* | Check that subtracting a source and adding it again changes nothing. (*for debugging*) |
+| `GF_RESIDUAL_CHECK` | `0`<br>*number* | Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the largest number in the data; another number: to this fraction. Slow. (*for debugging*) |
 | `GF_SUBSTATE_CHECK` | `1`<br>*1 or 0* | Check after each move that the two copies of the cold chain are the same. (*for debugging*) |
 | `GB_CELL_LL_CREDIT` | `1`<br>*1 or 0* | Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the steps. (*for debugging*) |
 | `GB_CELL_LL_REP_TOL` | `0.05`<br>*number* | With it: warn when the two differ by more than this. (*for debugging*) |

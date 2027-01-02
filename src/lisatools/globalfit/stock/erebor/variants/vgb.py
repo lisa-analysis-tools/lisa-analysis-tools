@@ -8,7 +8,7 @@ opts into the 6-dim chirp-mass basis with Mc sampled — see :mod:`..vgb`):
 * **All catalogue VGBs** (55 in mojito lite) as fixed leaves — leaf i is
   the same physical source at every walker/temperature; NO RJ.
 * **Fixed PSD** — no ``psd`` branch (same convention as ``gb_no_fg``).
-* One PE stage: the ``vgb_pe`` same-leaf stretch move
+* One PE stage: the ``vgb_pe`` same-leaf stretch operator
   (:class:`~lisatools.globalfit.moves.VGBSpecialStretchMove`) and
   ``vgb_ridge_gibbs`` (distance against chirp mass,
   :mod:`lisatools.sampling.ridge_fiber`).
@@ -56,7 +56,7 @@ import numpy as np
 from lisatools.domains import FDSettings, WDMSettings
 
 from ....engine import GeneralSetup, Settings
-from ....moves import Move, MoveBuildContext
+from ....moves import Operator, OperatorBuildContext
 from ....recipe import Recipe, Stage, build_vgb_moves, check_ridge_move
 from ...base import env_default
 from ..fit import EreborFit, EreborGeneralSettings
@@ -129,7 +129,7 @@ class VGBGlobalFit(EreborFit):
         "Verification-GB fit on the mojito L1 VGB brick: fixed-dimensional "
         "branch (f0/sky fixed per leaf; 5-dim distance basis, or the 6-dim "
         "chirp-mass basis with VGB_CHIRP_MASS_BASIS=1), same-leaf stretch "
-        "move, fixed PSD."
+        "moves, fixed PSD."
     )
     general_settings_class = VGBGeneralSettings
     setup_classes = {"vgb": VGBSetup}
@@ -145,8 +145,8 @@ class VGBGlobalFit(EreborFit):
                 Stage(
                     name="vgb_pe",
                     kind="pe",
-                    moves=[Move("vgb_pe", branch="vgb"),
-                           Move("vgb_ridge_gibbs", branch="vgb")],
+                    operators=[Operator("vgb_pe", branch="vgb"),
+                               Operator("vgb_ridge_gibbs", branch="vgb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -374,10 +374,10 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     for :func:`setup_vgb_moves`.
     """
     general_info = curr.general_info
-    stock_moves = setup_vgb_moves(engine_info, curr, acs, priors, state)
-    ctx = MoveBuildContext(
+    stock_operators = setup_vgb_moves(engine_info, curr, acs, priors, state)
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves=stock_moves,
+        priors=priors, state=state, stock_operators=stock_operators,
         ntemps=general_info.ntemps, nwalkers=general_info.nwalkers,
     )
     recipe.setup(ctx)

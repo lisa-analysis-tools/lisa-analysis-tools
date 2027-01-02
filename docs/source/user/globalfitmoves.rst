@@ -1,13 +1,18 @@
-Global Fit Moves
+Global Fit Operators
 ~~~~~~~~~~~~~~~~~~~~
 
-A global-fit module is **any object with**
+A fit has a state, a store, an engine and a pool of operators. An operator is **any object with**
 ``propose(model, state) -> (new_state, accepted)``. It receives the model
 (whose ``analysis_container_arr`` holds the per-walker residuals) and the
-sampler state, may edit the residuals or state in place so the next module sees
+sampler state, may edit the residuals or state in place so the next operator sees
 the update, and returns the (possibly changed) state plus an ``accepted``
 mask. It need not be an MCMC proposal at all — a diagnostics dumper, a residual
-surgeon, or a bridge to an external code are all legal modules.
+surgeon, or a bridge to an external code are all legal operators. A *move* is one proposal
+of a sampler inside an operator, such as the ``StretchMove`` of ``eryn``.
+
+Operators were called moves before version 2.0.0b1. The old names of the base classes still
+work, and the classes of the stock operators (``PSDMove``, ``GBSpecialStretchMove``, ...) and
+the modules keep the word in their names for now.
 
 .. automodule:: lisatools.globalfit.moves
 
@@ -22,15 +27,21 @@ Base and combination
     :members:
     :show-inheritance:
 
-Your own sampler for one branch
+Your own sampler for a source
 ++++++++++++++++++++++++++++++++++++
 
-``branch_view`` gives a function the residual without one branch, and writes the new parameters
-together with the residual. ``SliceMove`` is built on it and samples a branch that was added
-without a move. The page :doc:`../howto/three_ways_in` shows how to use them.
+An operator gets the data minus the templates of all sources. ``branch_view`` puts one source back, or one branch, and
+writes the new parameters together with the residual. ``SliceMove`` is built on it and samples a branch that was added
+without an operator. For a step that changes several sources together, ``residual=`` of ``fit.add_operator`` has
+them put back for the whole call (:class:`~lisatools.globalfit.branchview.OwnResidual`).
+The page :doc:`../howto/three_ways_in` shows how to use them.
 
 .. automodule:: lisatools.globalfit.branchview
     :members:
+
+.. automodule:: lisatools.globalfit.subbands
+    :members:
+    :show-inheritance:
 
 .. automodule:: lisatools.globalfit.moves.slicemove
     :members:
@@ -53,9 +64,9 @@ Add / remove — the single-source PE choreography
 ++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 Expose the source in the residual → sample it → fold it back. Shared by MBH,
-EMRI and SOBBH. This is a **fixed-leaf** move: every visited leaf must be alive
+EMRI and SOBBH. This is a **fixed-leaf** operator: every visited leaf must be alive
 on every walker and rung (asserted), and each leaf runs on its own ladder, the
-``betas_all[leaf]`` row of the branch's sub-state. The production moves are the
+``betas_all[leaf]`` row of the branch's sub-state. The production operators are the
 fast-likelihood subclasses ``MBHBatchedLikeMove`` (``mbh_pe``),
 ``EMRIDirectLikeMove`` (``emri_pe``) and ``SOBBHChunkedLikeMove``
 (``sobbh_pe``).
@@ -80,7 +91,7 @@ fast-likelihood subclasses ``MBHBatchedLikeMove`` (``mbh_pe``),
 Eigen proposal tables
 ++++++++++++++++++++++
 
-The per-leaf eigen tables of the add/remove and noise PE moves, and their sidecar persistence
+The per-leaf eigen tables of the add/remove and noise PE operators, and their sidecar persistence
 (``<store>_eigen_tables.pkl``).
 
 .. automodule:: lisatools.globalfit.moves.eigen_refresh
@@ -206,17 +217,17 @@ Walker-block fan-out
 +++++++++++++++++++++++
 
 The whole-``propose`` fan-out over the compute ranks' walker blocks, mixed into the add/remove
-and PSD moves (see :doc:`globalfit_internals` for the rank layout).
+and PSD operators (see :doc:`globalfit_internals` for the rank layout).
 
 .. automodule:: lisatools.globalfit.moves.walkerfanout
     :members:
     :show-inheritance:
 
-Legacy moves (not used by the stock fits)
-++++++++++++++++++++++++++++++++++++++++++
+Legacy operators (not used by the stock fits)
+++++++++++++++++++++++++++++++++++++++++++++++
 
 No recipe builder constructs these. :mod:`~lisatools.globalfit.moves.mbhspecialmove` holds the
-pre-batched MBH moves (the MBH branch runs ``MBHBatchedLikeMove`` or the base
+pre-batched MBH operators (the MBH branch runs ``MBHBatchedLikeMove`` or the base
 ``ResidualAddOneRemoveOneMove``), :mod:`~lisatools.globalfit.moves.multigpumove` a DCGA holder
 that nothing subclasses, and :mod:`~lisatools.globalfit.moves.gb_likelihood` a deprecation
 shim that re-exports ``gbgpu.gb_likelihood`` (importing it warns).

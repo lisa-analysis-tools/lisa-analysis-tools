@@ -60,7 +60,7 @@ Example:
             "GB": [0], "VGB": [0], "MBHB": [2, 5], "EMRI": [0], "SOBHB": [0],
         }
         fit.remove_branch("galfor")            # sub whole branches in/out
-        fit.pop_move("sobbh_pe")               # sub moves in/out (stage full_pe)
+        fit.pop_operator("sobbh_pe")           # sub operators in/out (stage full_pe)
         fit.mbh.use_tdionfly = True            # swap the MBH waveform path
         fit.build()
         fit.run()                              # under mpiexec: fit.run(comm)
@@ -78,7 +78,7 @@ import typing
 import numpy as np
 
 from ....engine import GeneralSetup, Settings
-from ....moves import Move, MoveBuildContext
+from ....moves import Operator, OperatorBuildContext
 from .....utils.device import pin_main_device
 from ....recipe import MOJITO_REFERENCE_TIME, Recipe, Stage, build_noise_moves
 from ...base import bool_or_str, env_default
@@ -538,8 +538,8 @@ class AllSourcesGlobalFit(EreborFit):
             from lisatools.globalfit.stock import erebor
 
             fit = erebor.get_stock("all_sources", nwalkers=4, num_iterations=50)
-            print(fit.list_moves())          # "[pe] full_pe:" then psd_pe, galfor_pe, ...
-            fit.add_move("rj_prior_pe", stage="full_pe", branch="gb")
+            print(fit.list_operators())      # "[pe] full_pe:" then psd_pe, galfor_pe, ...
+            fit.add_operator("rj_prior_pe", stage="full_pe", branch="gb")
             fit.build()
             fit.run()
 
@@ -664,26 +664,26 @@ class AllSourcesGlobalFit(EreborFit):
         # sampling statement), then the verification binaries
         # (fixed-dimensional, no RJ) and gb. All in ONE stage, as in the
         # long runs: a ``pe`` stage never ends, so nothing runs after it.
-        noise_moves = [
-            Move("psd_pe", branch="psd"),
-            Move("galfor_pe", branch="galfor"),
+        noise_operators = [
+            Operator("psd_pe", branch="psd"),
+            Operator("galfor_pe", branch="galfor"),
         ]
         if self.general.fit_sgwb:
-            noise_moves.append(Move("sgwb_pe", branch="sgwb"))
+            noise_operators.append(Operator("sgwb_pe", branch="sgwb"))
         return Recipe(
             [
                 Stage(
                     name="full_pe",
                     kind="pe",
-                    moves=noise_moves
+                    operators=noise_operators
                     + [
-                        Move("sobbh_pe", branch="sobbh"),
-                        Move("mbh_pe", branch="mbh"),
-                        Move("emri_pe", branch="emri"),
-                        Move("vgb_pe", branch="vgb"),
-                        Move("vgb_ridge_gibbs", branch="vgb"),
-                        Move("rj_fstat_pe", branch="gb"),
-                        Move("gb_ridge_gibbs", branch="gb"),
+                        Operator("sobbh_pe", branch="sobbh"),
+                        Operator("mbh_pe", branch="mbh"),
+                        Operator("emri_pe", branch="emri"),
+                        Operator("vgb_pe", branch="vgb"),
+                        Operator("vgb_ridge_gibbs", branch="vgb"),
+                        Operator("rj_fstat_pe", branch="gb"),
+                        Operator("gb_ridge_gibbs", branch="gb"),
                     ],
                     combine_kwargs=dict(share_temperature_control=False),
                 ),
@@ -1168,13 +1168,13 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     pin_main_device(acs.xp, gpus)
 
     requested = recipe.stock_names()
-    stock_moves = {}
+    stock_operators = {}
 
     # --- GB: the shared gb_no_fg stack (chunked-het likelihood, seeding, moves) ---
     if "gb" in curr.source_info and any(
         n.startswith("rj_") or n.startswith("gb_") for n in requested
     ):
-        stock_moves.update(setup_gb_moves(engine_info, curr, acs, priors, state))
+        stock_operators.update(setup_gb_moves(engine_info, curr, acs, priors, state))
 
     # --- VGB: the fixed-dimensional same-leaf stretch stack ---
     # Any vgb-namespaced move arms the stack (not just "vgb_pe"): since
@@ -1183,7 +1183,7 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     if "vgb" in curr.source_info and any(
         n.startswith("vgb") for n in requested
     ):
-        stock_moves.update(setup_vgb_moves(engine_info, curr, acs, priors, state))
+        stock_operators.update(setup_vgb_moves(engine_info, curr, acs, priors, state))
 
     # --- Noise moves (split: psd / galfor / sgwb each with own ladder) ---
     noise_move_spec = {"psd": ["psd"], "galfor": ["galfor"], "sgwb": ["sgwb"]}
@@ -1195,8 +1195,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
         search_move, pe_move = build_noise_moves(
             engine_info, curr, acs, priors, sampled_branches=sampled,
         )
-        stock_moves[f"{name}_pe"] = pe_move
-        stock_moves[f"{name}_search"] = search_move
+        stock_operators[f"{name}_pe"] = pe_move
+        stock_operators[f"{name}_search"] = search_move
 
     # --- MBH / EMRI / SOBBH: the shared full_year runtime builders ---
     source_present = [b for b in _SOURCE_BRANCH_TO_CLASS if b in curr.source_info]
@@ -1207,11 +1207,11 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
                 "all_sources setup_recipe found no SourceSignalGen on any "
                 "source branch — build through AllSourcesGlobalFit.build()."
             )
-        stock_moves.update(build_source_moves(curr, acs, priors, state, cfg))
+        stock_operators.update(build_source_moves(curr, acs, priors, state, cfg))
 
-    ctx = MoveBuildContext(
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves=stock_moves,
+        priors=priors, state=state, stock_operators=stock_operators,
         ntemps=ntemps, nwalkers=nwalkers,
     )
     recipe.setup(ctx)

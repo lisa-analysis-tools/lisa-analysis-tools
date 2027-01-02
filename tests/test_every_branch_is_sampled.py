@@ -61,11 +61,11 @@ class WarningTest(unittest.TestCase):
 
         late, still = self.warnings(change)
         self.assertRegex(late, r"\['late'\] never run.*'noise_pe'.*does not end")
-        self.assertRegex(still, r"No move samples \['galfor'\].*starting point")
+        self.assertRegex(still, r"No operator samples \['galfor'\].*starting point")
 
     def test_a_branch_without_a_move(self):
         (still,) = self.warnings(lambda fit: fit.pop_move("galfor_pe"))
-        self.assertRegex(still, r"No move samples \['galfor'\]")
+        self.assertRegex(still, r"No operator samples \['galfor'\]")
 
     def test_a_move_that_does_not_say_what_it_samples(self):
         def change(fit):

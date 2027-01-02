@@ -34,7 +34,7 @@ Rank layout and communication
 What walkers tell each other
 ++++++++++++++++++++++++++++
 
-The walkers of a run are not independent: some moves read more than their own walker. This is why two
+The walkers of a run are not independent: some operators read more than their own walker. This is why two
 sets of walkers of one run that agree prove little (:mod:`lisatools.globalfit.compare`), and two runs
 with different random seeds do.
 

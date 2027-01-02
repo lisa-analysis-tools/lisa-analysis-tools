@@ -42,11 +42,11 @@ below 1e-7, `tests/test_zero_crossing.py`).
 The seed goes to the priors and proposals of the galactic binaries and, with several ranks, to the random
 numbers of each rank, but only after the starting points have been drawn (`GlobalFit.prepare_main` in
 `globalfit/run.py`). The priors of the noise and the scatter of the starting points use NumPy's global random
-numbers, and on one process so do most moves. Nothing seeds these. So two noise fits with the same seed
+numbers, and on one process so do most operators. Nothing seeds these. So two noise fits with the same seed
 differ from the start (`tests/test_random_seed.py`, an expected failure).
 *To decide:* to seed the global numbers of NumPy at every start would repeat a run, but it also overrules a
 `np.random.seed` of the user, and two runs with the default settings would be the same run without a word.
-The other way is a generator of its own, handed to the priors and all moves.
+The other way is a generator of its own, handed to the priors and all operators.
 
 **Which F-statistic grid should parameter estimation use?**
 It keeps the grid fitted to data with no galactic binaries subtracted, so that births can
@@ -65,13 +65,13 @@ bias the start. That was judged at six months of data and not at longer spans
 (`seed_stage` in `globalfit/staged/compose.py`).
 *To settle it:* run the stage both ways from one start.
 
-**Should a weighted stage draw its moves without replacement?**
-With `weighted_cycle` (`globalfit/moves/globalfitmove.py`), one iteration of a stage with n moves
-makes n draws with replacement. Each move is then missed in a third of the iterations (0.30 for 3
-moves, 0.35 for 12) and runs twice or more in a quarter of them. The samples are right either way.
-The long runs with galactic binaries do not use it: with `GB_PE_RJ_DRAW_ONE=1` every move runs once
-in a fixed order, and one of the birth and death moves. A fit without galactic binaries does use it.
-*To decide:* a random order of all moves (none is missed, and `move_weights` then changes only the
+**Should a weighted stage draw its operators without replacement?**
+With `weighted_cycle` (`globalfit/moves/globalfitmove.py`), one iteration of a stage with n
+operators makes n draws with replacement. Each is then missed in a third of the iterations (0.30 for 3
+operators, 0.35 for 12) and runs twice or more in a quarter of them. The samples are right either way.
+The long runs with galactic binaries do not use it: with `GB_PE_RJ_DRAW_ONE=1` every operator runs
+once in a fixed order, and one of those with births and deaths. A fit without galactic binaries does use it.
+*To decide:* a random order of all operators (none is missed, and `move_weights` then changes only the
 order), or the fixed order for every fit.
 
 **Is swap scoring safe if a source likelihood is heterodyned about one walker's reference?**

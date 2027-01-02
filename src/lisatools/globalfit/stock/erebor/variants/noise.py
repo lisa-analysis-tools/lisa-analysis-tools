@@ -25,7 +25,7 @@ Data (one knob, ``data_mode`` / env ``DATA_MODE``):
 By default each branch has its own
 :class:`~lisatools.globalfit.moves.psdmove.PSDMove` on its own ladder inside
 the one ``noise_pe`` stage; ``joint_noise_move`` (``JOINT_NOISE_MOVE=1``)
-samples psd + galfor together with a single ``noise_pe`` move. The foreground time
+samples psd + galfor together with a single ``noise_pe`` operator. The foreground time
 modulation flows through the general
 :class:`~lisatools.sensitivity.GalForTimeModulation` framework (default:
 stationary; set ``galfor_modulation_path`` / ``GALFOR_MODULATION_PATH`` to load
@@ -59,7 +59,7 @@ from eryn.priors import ProbDistContainer, UniformDistribution
 from lisatools.domains import WDMSettings
 
 from ....engine import GeneralSetup, Settings
-from ....moves import Move, MoveBuildContext
+from ....moves import Operator, OperatorBuildContext
 from ....recipe import Recipe, Stage, build_noise_moves
 from ...base import env_default
 from ..fit import EreborFit, EreborGeneralSettings
@@ -167,8 +167,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
         source_types: Default ``()`` (the mojito processor loads ``NOISE``).
         likelihood_source_only: Default ``False`` (keep the noise
             normalization: the noise is the signal here).
-        joint_noise_move: One ``noise_pe`` move over psd + galfor on one
-            ladder instead of a move per branch (needs
+        joint_noise_move: One ``noise_pe`` operator over psd + galfor on one
+            ladder instead of one per branch (needs
             ``PSD_NTEMPS == GALFOR_NTEMPS``). Env ``JOINT_NOISE_MOVE``.
             Default ``False``.
         psd_build_threads: CPU threads for the per-walker sensitivity builds
@@ -493,7 +493,7 @@ class NoiseOnlyGlobalFit(_NoiseFitBase):
     Branches ``psd`` (:class:`NoisePSDSettings`) and ``galfor``
     (:class:`~lisatools.globalfit.stock.erebor.noise.GalForSettings`).
     Default recipe: stage ``noise_pe`` with ``psd_pe`` and ``galfor_pe``
-    (each on its own ladder), or a single ``noise_pe`` move with
+    (each on its own ladder), or a single ``noise_pe`` operator with
     ``joint_noise_move``. Data default ``"mojito"`` (the real NOISE brick,
     instrument noise only, so galfor rails at its floor; drop it with
     ``fit.remove_branch("galfor")``), falling back to ``"synthetic"`` when
@@ -511,7 +511,7 @@ class NoiseOnlyGlobalFit(_NoiseFitBase):
 
             fit = erebor.noise_only(nwalkers=8, data_mode="synthetic",
                                     joint_noise_move=True)
-            print(fit.list_moves())          # [pe] noise_pe: noise_pe
+            print(fit.list_operators())      # [pe] noise_pe: noise_pe
             fit.build()
             fit.run()
     """
@@ -544,14 +544,14 @@ class NoiseOnlyGlobalFit(_NoiseFitBase):
         or already-edited recipe is never silently replaced.
         """
         before = getattr(self.general, "joint_noise_move", False)
-        current = [m.name for st in self.recipe.stages for m in st.moves]
+        current = [m.name for st in self.recipe.stages for m in st.operators]
         super()._apply_knobs(knobs)
         after = getattr(self.general, "joint_noise_move", False)
         if after == before:
             return
         self.general.joint_noise_move = before
         try:
-            pristine = [m.name for st in self.default_recipe().stages for m in st.moves]
+            pristine = [m.name for st in self.default_recipe().stages for m in st.operators]
         finally:
             self.general.joint_noise_move = after
         if current == pristine:
@@ -567,18 +567,18 @@ class NoiseOnlyGlobalFit(_NoiseFitBase):
         # Safe to read self.general here: base.py sets it (298) before it
         # calls default_recipe (312).
         if getattr(self.general, "joint_noise_move", False):
-            moves = [Move("noise_pe", branch="psd")]
+            operators = [Operator("noise_pe", branch="psd")]
         else:
-            moves = [
-                Move("psd_pe", branch="psd"),
-                Move("galfor_pe", branch="galfor"),
+            operators = [
+                Operator("psd_pe", branch="psd"),
+                Operator("galfor_pe", branch="galfor"),
             ]
         return Recipe(
             [
                 Stage(
                     name="noise_pe",
                     kind="pe",
-                    moves=moves,
+                    operators=operators,
                     # kept in the joint case too: NoiseSGWBGlobalFit appends
                     # its own sgwb move to this stage, and that one still
                     # needs an independent ladder.
@@ -592,7 +592,7 @@ class NoiseSGWBGlobalFit(NoiseOnlyGlobalFit):
     """PSD + galactic foreground + power-law SGWB fit on synthetic WDM noise.
 
     :class:`NoiseOnlyGlobalFit` plus an ``sgwb`` branch
-    (:class:`NoiseSGWBSettings`) and an ``sgwb_pe`` move appended to the
+    (:class:`NoiseSGWBSettings`) and an ``sgwb_pe`` operator appended to the
     ``noise_pe`` stage. The SGWB is injected only by the synthetic draw
     (``SGWB_INJECTION``), so use ``data_mode="synthetic"``; the SGWB
     posterior is not validated. Laptop twin: ``noise_sgwb_lite``.
@@ -626,7 +626,7 @@ class NoiseSGWBGlobalFit(NoiseOnlyGlobalFit):
     def default_recipe(self) -> Recipe:
         """The ``noise_only`` recipe with ``sgwb_pe`` appended to ``noise_pe``."""
         recipe = super().default_recipe()
-        recipe.stages[0].moves.append(Move("sgwb_pe", branch="sgwb"))
+        recipe.stages[0].operators.append(Operator("sgwb_pe", branch="sgwb"))
         return recipe
 
     def _sgwb_injection(self, gs: NoiseGeneralSettings):
@@ -688,7 +688,7 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
         cp.cuda.runtime.setDevice(gpus[0])
 
     requested = recipe.stock_names()
-    stock_moves = {}
+    stock_operators = {}
     # noise-move split: each present noise branch gets its own move pair +
     # ladder; the stock names are <branch>_pe / <branch>_search.
     # ``joint_noise_move`` instead groups psd+galfor under ONE move pair
@@ -713,12 +713,12 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
         search_move, pe_move = build_noise_moves(
             engine_info, curr, acs, priors, sampled_branches=sampled,
         )
-        stock_moves[f"{name}_pe"] = pe_move
-        stock_moves[f"{name}_search"] = search_move
+        stock_operators[f"{name}_pe"] = pe_move
+        stock_operators[f"{name}_search"] = search_move
 
-    ctx = MoveBuildContext(
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves=stock_moves,
+        priors=priors, state=state, stock_operators=stock_operators,
         ntemps=ntemps, nwalkers=nwalkers,
     )
     recipe.setup(ctx)
