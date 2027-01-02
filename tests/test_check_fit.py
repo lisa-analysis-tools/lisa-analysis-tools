@@ -166,8 +166,11 @@ class GoodFitsTest(Checks):
         fit = noise_fit(self.folder)
         search = JointMaxLogLSearch("both", ["psd_pe", "galfor_pe"], branch="psd")
         fit.recipe.add_stage(Stage("search", kind="search", operators=[search]), before="noise_pe")
-        report = self.check(fit)
+        report = fit.check(show=None, keep=self.place)
         self.assertTrue(report.ok, str(report))
+        (screen,) = [name for name in files_below(self.place) if name.endswith("screen.rank0.log")]
+        with open(screen) as file:
+            self.assertIn("(1/1 this step", file.read())
         self.assertRegex(str(report), r"search +both +10 ")
         self.assertRegex(str(report), "A row of search takes about .*, or less: a search stops when nothing improves")
 
