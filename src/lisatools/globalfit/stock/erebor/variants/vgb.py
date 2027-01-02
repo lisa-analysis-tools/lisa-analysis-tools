@@ -87,14 +87,10 @@ class VGBGeneralSettings(EreborGeneralSettings):
     """
 
     # Data band covering the mojito VGB f0 span (0.31–6.22 mHz) + margin.
-    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2e-4, float))
-    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 7e-3, float))
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_vgb/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "vgb_test_1")
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 7e-3))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_vgb/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "vgb_test_1"))
     source_types: typing.Tuple[str, ...] = ("VGB",)
     # Fixed PSD (no psd branch): None -> [Soms_d, Sa_a] fit to the mojito
     # NOISE brick when available, else the stock analytic levels.

@@ -163,12 +163,8 @@ class AllSourcesGBSettings(GBNoFgGBSettings):
         max_freq: GB band ceiling [Hz]. Env ``GB_MAX_FREQ``. Default ``2.2e-2``.
     """
 
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MIN_FREQ", 5.5e-4, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MAX_FREQ", 2.2e-2, float)
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("GB_MIN_FREQ"))
+    max_freq: float = dataclasses.field(default_factory=env_default("GB_MAX_FREQ"))
 
 
 # Per-branch source blocks are the shared source_runtime bases (identical to
@@ -297,12 +293,8 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # alpha = sqrt(mean(q/3)) = 1.389, which IS the observed S_oms bias
     # (1.3874 measured, 0.21% agreement). MIN_FREQ=4e-4 -> layer 3 predicts
     # alpha -> 1.049.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 2.5e-4, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float)
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2.5e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
     window_tukey_alpha: float = 0.0  # rectangular window
     # env-wired (2026-08-19, second shadow of the same bug fixed in
     # full_year_combined 7d537d32): a plain ``= 20`` here shadowed the base
@@ -311,14 +303,10 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # AllSourcesGeneralSettings, so the 1-yr launch hit the sig-het
     # edge-exclusion guard twice.
     edge_crop_wavelets: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("EDGE_CROP_WAVELETS", 20, int)
+        default_factory=env_default("EDGE_CROP_WAVELETS", 20)
     )
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "global_fit_smoke_test")
-    )
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "global_fit_smoke_test"))
     # The psd branch is FIT here, so keep the noise-normalization
     # ``-logdet_factor * sum log det C`` term in the likelihood.
     # Env-backed (rule 0) for the compositions that REMOVE the psd branch:
@@ -329,17 +317,13 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # run.py force-disables it whenever a psd branch IS present, so a stray
     # LIKELIHOOD_SOURCE_ONLY=1 on a psd-sampling run cannot corrupt the
     # acceptance ratios; it only warns.
-    likelihood_source_only: bool = dataclasses.field(
-        default_factory=env_default("LIKELIHOOD_SOURCE_ONLY", False, bool)
-    )
+    likelihood_source_only: bool = dataclasses.field(default_factory=env_default("LIKELIHOOD_SOURCE_ONLY"))
     # Data source: "mojito" (default) loads the GB galaxy + selected
     # MBHB/EMRI/SOBHB sources from a mojito L1 folder (+ synthetic
     # instrument noise for the psd branch); "synthetic" builds every
     # present branch's stream in-process (no external data needed);
     # "sangria" (legacy) loads the LDC training file.
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "mojito", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE"))
     # Mojito-mode source selection per class (GB loads the whole galaxy
     # file; the id list just gates inclusion). Filtered by the branches
     # actually present on the fit. In synthetic mode the per-class COUNTS
@@ -354,9 +338,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # that source's stream in-process from its CATALOGUE parameters (same
     # converters as the branch preps, mojito epochs, the run's real orbits)
     # instead of failing. Default off: a missing brick stays a loud error.
-    synthesize_missing_bricks: bool = dataclasses.field(
-        default_factory=env_default("SYNTHESIZE_MISSING_BRICKS", False, bool)
-    )
+    synthesize_missing_bricks: bool = dataclasses.field(default_factory=env_default("SYNTHESIZE_MISSING_BRICKS"))
     # Mojito L1 signals are noiseless: add instrument noise so the psd branch
     # has something to fit (the loaded GB galaxy itself plays the role of the
     # foreground for the galfor branch). True (default) auto-resolves to
@@ -370,9 +352,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # reach zero. A boolean spelling gives the bool; "mojito"/"synthetic"
     # pass through as the named mode.
     add_instrument_noise: typing.Union[bool, str] = dataclasses.field(
-        default_factory=env_default(
-            "ADD_INSTRUMENT_NOISE", True, bool_or_str
-        )
+        default_factory=env_default("ADD_INSTRUMENT_NOISE", cast=bool_or_str)
     )
     # None -> auto at build: [Soms_d, Sa_a] fit to the NOISE brick's
     # tabulated estimates when available, else the stock 15e-12 / 3e-15.
@@ -405,7 +385,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # mojito and a galfor branch is fit, stationary otherwise; None / "none"
     # => stationary; a path (or GALFOR_MODULATION_PATH) => that table.
     galfor_modulation_path: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("GALFOR_MODULATION_PATH", "auto", str)
+        default_factory=env_default("GALFOR_MODULATION_PATH")
     )
     # Epoch of the modulation table's time column: None (default) keeps a
     # table already written relative to the data start unchanged (the "auto"
@@ -414,7 +394,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # modulation_unequal.dat), resolved once the data has been processed; a
     # float is an explicit absolute epoch [s].
     galfor_modulation_t0: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("GALFOR_MODULATION_T0", None, str)
+        default_factory=env_default("GALFOR_MODULATION_T0")
     )
 
     # --- coarse real-WDM noise likelihood: OFF by default since 2.0, as in
@@ -444,40 +424,30 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     #     COARSE_Q=8 is the value that was measured; scripts/noise/coarse_q_scan.py
     #     tunes it (bigger Q = cheaper surrogate but lower stage-1 survival,
     #     which costs efficiency, never correctness).
-    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 1, int))
-    coarse_gpu_mode: str = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_MODE", "off", str)
-    )
+    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q"))
+    coarse_gpu_mode: str = dataclasses.field(default_factory=env_default("COARSE_GPU_MODE"))
 
     # --- unequal-arm instrument noise (env UNEQUAL_ARM) ---
     # The six link light travel times come from the mojito NOISE brick's /ltts
     # group, else from the run's orbits (stock/erebor/noise.py::
     # wire_unequal_arm_psd), and are averaged per WDM time column.
-    unequal_arm: bool = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM", True, bool)
-    )
+    unequal_arm: bool = dataclasses.field(default_factory=env_default("UNEQUAL_ARM"))
     # Decimation of the tabulated per-link delays (brick tabulates one sample
     # per 2.5 s; the delays vary on month timescales).
-    unequal_arm_stride: int = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM_STRIDE", 200, int)
-    )
+    unequal_arm_stride: int = dataclasses.field(default_factory=env_default("UNEQUAL_ARM_STRIDE"))
     # WDM PSD evaluation method for the whole sensitivity backend: None ->
     # the backend default ("fold", exact); "layer_constant";
     # "layer_calibrated" (recommended with unequal_arm: one exact fold
     # calibrates the ~200x cheaper layer-center evaluation; see
     # sensitivity.py for its validity self-check).
-    wdm_psd_method: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("WDM_PSD_METHOD", "layer_calibrated", str)
-    )
+    wdm_psd_method: typing.Optional[str] = dataclasses.field(default_factory=env_default("WDM_PSD_METHOD"))
 
     # --- opt-in SGWB branch (env FIT_SGWB=1) ---
     # Default off keeps the six-branch behaviour unchanged; when on, a
     # power-law SGWB is fit jointly with psd+galfor through the same PSDMove.
     # Note: the stock data processors do not yet inject an SGWB, so enable
     # this only with data that contains one (or extend the processor).
-    fit_sgwb: bool = dataclasses.field(
-        default_factory=env_default("FIT_SGWB", False, bool)
-    )
+    fit_sgwb: bool = dataclasses.field(default_factory=env_default("FIT_SGWB"))
     sgwb_injection: typing.Sequence[float] = dataclasses.field(
         default_factory=lambda: [-9.5, 2.0 / 3.0]
     )

@@ -178,7 +178,7 @@ class EMRISettings(Settings):
     logm1_lims: typing.List[float] = dataclasses.field(default_factory=list)
     m2_lims: typing.List[float] = dataclasses.field(default_factory=list)
     # per-leaf ladder size for the add/remove move (engine is cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("EMRI_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("EMRI_NTEMPS"))
     a_lims: typing.List[float] = dataclasses.field(default_factory=list)
     p0_lims: typing.List[float] = dataclasses.field(default_factory=list)
     e0_lims: typing.List[float] = dataclasses.field(default_factory=list)
@@ -199,9 +199,7 @@ class EMRISettings(Settings):
     # kwargs, where this key is a TypeError in ``inner_product``. An explicit
     # ``waveform_kwargs["mode_selection_threshold"]`` still wins over this
     # field as the source of the value.
-    eps: Optional[float] = dataclasses.field(
-        default_factory=env_default("EMRI_EPS", 1e-5, float)
-    )
+    eps: Optional[float] = dataclasses.field(default_factory=env_default("EMRI_EPS"))
     injection: Optional[np.ndarray] = None  # AS here only for the starting state
     info_matrix_gen: Optional[Any] = None  # todo change name to info matrix or smth
     # ``[xI0, Phi_theta0]`` transform fills. None -> resolved per leaf from
@@ -214,20 +212,12 @@ class EMRISettings(Settings):
     inner_moves: Optional[typing.List[Move]] = None
     # default inner-move stack when ``inner_moves`` is unset: "eigen"
     # (information-matrix eigen-axis jump) or "stretch" (legacy escape)
-    inner_move_kind: str = dataclasses.field(
-        default_factory=env_default("EMRI_INNER_MOVE_KIND", "eigen", str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_REFRESH", 10, int)
-    )
-    eigen_info: str = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_INFO", "gram", eigen_info_route)
-    )
+    inner_move_kind: str = dataclasses.field(default_factory=env_default("EMRI_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("EMRI_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("EMRI_EIGEN_INFO", cast=eigen_info_route))
     # table scope: per-row-dense likelihood -> ONE table, built at the
     # max-lnL cold-chain walker
-    eigen_table_scope: str = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_SCOPE", "walker_max", str)
-    )
+    eigen_table_scope: str = dataclasses.field(default_factory=env_default("EMRI_EIGEN_SCOPE"))
     num_prop_repeats: Optional[int] = 10
     # TODO check: keep/remove/document -- field has no reader anywhere (legacy search temp-file key)
     emri_search_file_key: Optional[str] = "_emri_search_tmp_file"
@@ -236,22 +226,16 @@ class EMRISettings(Settings):
     # every leaf's ladder with this branch's configured ladder (logged per
     # leaf, old -> new). One-off launch-line knob (EMRI_LADDER_RESET_ON_RESUME=1);
     # inert on a fresh store. See recipe.SingleSourcePEBuilder.build.
-    ladder_reset_on_resume: bool = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_RESET_ON_RESUME", False, bool)
-    )
+    ladder_reset_on_resume: bool = dataclasses.field(default_factory=env_default("EMRI_LADDER_RESET_ON_RESUME"))
     # Lost-rung guard of the add/remove move: at each leaf visit a rung whose
     # lnL sits more than this many nats below the leaf's cold rung (beyond
     # the rung's expected tempering drop) is re-anchored to the cold state.
     # 0 disables. See ResidualAddOneRemoveOneMove._reanchor_lost_rungs.
-    ladder_reanchor_nats: float = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_REANCHOR_NATS", 100.0, float)
-    )
+    ladder_reanchor_nats: float = dataclasses.field(default_factory=env_default("EMRI_LADDER_REANCHOR_NATS"))
     # Cap on the default ladder's top temperature (None = eryn's uncapped
     # ~25 % spacing, T ~ 120 at 8 rungs). See common.default_source_ladder
     # for why a loud source wants ~10. Ignored when ``betas`` is explicit.
-    ladder_tmax: Optional[float] = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TMAX", 625.0, float)
-    )
+    ladder_tmax: Optional[float] = dataclasses.field(default_factory=env_default("EMRI_LADDER_TMAX"))
     # ---- SNR-keyed per-leaf ladders (user ruling 2026-10-18; default OFF) ---
     # > 0: each leaf's ladder is make_ladder(ndim, ntemps, Tmax=T_leaf) with
     # T_leaf = clip((SNR_leaf / ladder_top_snr)^2, ladder_tmax_min,
@@ -262,33 +246,21 @@ class EMRISettings(Settings):
     # EMRI_LADDER_RESET_ON_RESUME=1; a plain resume keeps the stored ladders.
     # 0 = off (bit-identical); on / true / yes = 2.0. See
     # lisatools.sampling.snrladder and recipe.resolve_snr_keyed_ladders.
-    ladder_top_snr: float = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TOP_SNR", 0.0, top_snr_value)
-    )
+    ladder_top_snr: float = dataclasses.field(default_factory=env_default("EMRI_LADDER_TOP_SNR", cast=top_snr_value))
     # the floor of a leaf's SNR-keyed top temperature (prior-only leaves sit here)
-    ladder_tmax_min: float = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TMAX_MIN", 4.0, float)
-    )
+    ladder_tmax_min: float = dataclasses.field(default_factory=env_default("EMRI_LADDER_TMAX_MIN"))
     # every N proposes, rebuild (on the head, between proposes) the ladder of a
     # leaf whose SNR moved > 20 % since its ladder was built; 0 = never. An
     # ADAPTIVE change (not detailed-balance exact while it happens): search
     # stages only unless ladder_top_snr_refresh_pe. See
     # ResidualAddOneRemoveOneMove._maybe_update_snr_ladders.
-    ladder_top_snr_refresh: int = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TOP_SNR_REFRESH", 0, int)
-    )
-    ladder_top_snr_refresh_pe: bool = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TOP_SNR_REFRESH_PE", False, bool)
-    )
+    ladder_top_snr_refresh: int = dataclasses.field(default_factory=env_default("EMRI_LADDER_TOP_SNR_REFRESH"))
+    ladder_top_snr_refresh_pe: bool = dataclasses.field(default_factory=env_default("EMRI_LADDER_TOP_SNR_REFRESH_PE"))
     # Eigen inner move: this fraction of the proposals draws its axis step at
     # eigen_jump_factor x the table width (0 = every draw bit-identical to the
     # plain EigenAxisMove). See lisatools.sampling.moves.eigenjumpmix.
-    eigen_jump_mix: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_JUMP_MIX", 0.1, float)
-    )
-    eigen_jump_factor: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_JUMP_FACTOR", 3.0, float)
-    )
+    eigen_jump_mix: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_JUMP_MIX"))
+    eigen_jump_factor: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_JUMP_FACTOR"))
     # Eigen inner move (user ruling 2026-10-14): adapt each table axis's step
     # SCALE to the chain's own robust width along it (the information-matrix
     # directions are kept; floor = the matrix sigma, cap = the table's own
@@ -296,9 +268,7 @@ class EMRISettings(Settings):
     # The ring-buffer knobs are move-level env knobs
     # (EMRI_EIGEN_ADAPT_VISITS 50 / EMRI_EIGEN_ADAPT_MIN_VISITS 10). See
     # ResidualAddOneRemoveOneMove._eigen_adapt_table.
-    eigen_axis_adapt: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ADAPT", True, bool)
-    )
+    eigen_axis_adapt: bool = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ADAPT"))
     # Eigen inner move (user ruling 2026-10-15, "just do 1 for now"):
     # under the walker-block fan-out, adapt every rank's step scale from the
     # UNION of all walkers' rung ensembles (the head ships the full
@@ -306,33 +276,25 @@ class EMRISettings(Settings):
     # rank's own walker. Acts only with eigen_axis_adapt. Off = the per-rank
     # buffer, bit-identical. See
     # ResidualAddOneRemoveOneMove._note_eigen_pool_sample.
-    eigen_adapt_pool: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_ADAPT_POOL", True, bool)
-    )
+    eigen_adapt_pool: bool = dataclasses.field(default_factory=env_default("EMRI_EIGEN_ADAPT_POOL"))
     # Eigen inner move (same ruling): rung k steps with sigma / sqrt(beta_k)
     # (capped at the table's own cap) instead of the cold sigma at every
     # rung; the persisted table stays the cold one. Off = every rung the cold
     # sigma, bit-identical. See
     # ResidualAddOneRemoveOneMove._eigen_visit_rung_scale.
-    eigen_temper_sigmas: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_TEMPER_SIGMAS", True, bool)
-    )
+    eigen_temper_sigmas: bool = dataclasses.field(default_factory=env_default("EMRI_EIGEN_TEMPER_SIGMAS"))
     # Safety cap of the step-scale adaptation (ruling 2026-10-15, after the
     # 12mo's first tar: rung chains straddling discrete degenerate solutions
     # widened the best-measured axis x600-4900, to the prior box): an adapted
     # sigma never exceeds this multiple of the information-matrix sigma.
     # <= 0 or inf = no cap. Inert unless eigen_axis_adapt is on. See
     # addremovemove.factor_capped_sigmas.
-    eigen_adapt_max_factor: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_ADAPT_MAX_FACTOR", 100.0, float)
-    )
+    eigen_adapt_max_factor: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_ADAPT_MAX_FACTOR"))
     # ---- the EMRI sampling audit (user ruling 2026-10-18; docs/emri-sampling-audit.md)
     # Per-axis acceptance accounting of the eigen inner move (cold vs hot
     # rungs, per table axis), logged once per table refresh. Telemetry only:
     # no proposal changes. See ResidualAddOneRemoveOneMove._note_inner_outcome.
-    eigen_axis_acc_log: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_LOG", True, bool)
-    )
+    eigen_axis_acc_log: bool = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ACC_LOG"))
     # Acceptance-driven per-axis step controller on top of the adaptation:
     # after each refresh window an axis whose COLD acceptance fell below
     # eigen_axis_acc_min has its step divided by eigen_axis_acc_factor
@@ -340,27 +302,15 @@ class EMRISettings(Settings):
     # by it (never above the adapted width / the box cap). Fixed between
     # refreshes (each repeat sweep stays a frozen symmetric kernel). Off =
     # bit-identical. See ResidualAddOneRemoveOneMove._eigen_axis_tune_table.
-    eigen_axis_acc_tune: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_TUNE", True, bool)
-    )
-    eigen_axis_acc_min: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_MIN", 0.1, float)
-    )
-    eigen_axis_acc_max: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_MAX", 0.5, float)
-    )
-    eigen_axis_acc_factor: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_FACTOR", 2.0, float)
-    )
+    eigen_axis_acc_tune: bool = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ACC_TUNE"))
+    eigen_axis_acc_min: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ACC_MIN"))
+    eigen_axis_acc_max: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ACC_MAX"))
+    eigen_axis_acc_factor: float = dataclasses.field(default_factory=env_default("EMRI_EIGEN_AXIS_ACC_FACTOR"))
     # Cross-walker difference-vector jump in the inner-move stack (stack
     # weight; 0 = not in the stack, bit-identical) and its share of gamma = 1
     # mode jumps. See lisatools.sampling.moves.walkerdiffjump.
-    de_jump_mix: float = dataclasses.field(
-        default_factory=env_default("EMRI_DE_JUMP_MIX", 0.2, float)
-    )
-    de_jump_mode_frac: float = dataclasses.field(
-        default_factory=env_default("EMRI_DE_JUMP_MODE_FRAC", 0.5, float)
-    )
+    de_jump_mix: float = dataclasses.field(default_factory=env_default("EMRI_DE_JUMP_MIX"))
+    de_jump_mode_frac: float = dataclasses.field(default_factory=env_default("EMRI_DE_JUMP_MODE_FRAC"))
 
 
 class EMRISetup(Setup):

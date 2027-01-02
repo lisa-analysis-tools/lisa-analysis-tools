@@ -103,20 +103,16 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # twin. Env-wired for the same reason MIN_FREQ/MAX_FREQ above are: a
     # noise-only run must be able to match a production GB run's grid
     # exactly. 6 months = NT 4320 (1440 * 4320 * 2.5 = 1.5552e7 s).
-    nf: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("NF", 1440, int))
-    nt: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("NT", 2160, int))
+    nf: typing.Optional[int] = dataclasses.field(default_factory=env_default("NF"))
+    nt: typing.Optional[int] = dataclasses.field(default_factory=env_default("NT"))
 
     # Full analysis band, not the smoke-friendly 0.3-8 mHz of the synthetic fits.
     # Env-backed (2026-09-04) so a run can pin the SAME band a production GB run
     # uses -- MIN_FREQ/MAX_FREQ, mirroring gb_no_fg. The default is that of all_sources.
     # With 1e-4 the band had the layer next to zero frequency, where the noise model has
     # no value and the likelihood leaves it out.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 2.5e-4, float))
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float))
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2.5e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
 
     # Real data: rectangular window + a wavelet-edge crop, matching the tested
     # mojito settings in ``all_sources`` (the synthetic noise fits crop nothing
@@ -126,7 +122,7 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # full_year_combined/all_sources -- a noise-only run must be able to
     # match a GB run's domain crop.
     edge_crop_wavelets: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("EDGE_CROP_WAVELETS", 20, int)
+        default_factory=env_default("EDGE_CROP_WAVELETS", 20)
     )
 
     # Load ONLY the instrument-noise stream (data/INSTRUMENT/L1). Adding "GB"
@@ -134,23 +130,17 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # that needs a galfor branch back on the fit to absorb it.
     source_types: typing.Tuple[str, ...] = ("NOISE",)
 
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_PROCESSOR", "mojito", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_PROCESSOR"))
 
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise_mojito/")
     )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "noise_mojito")
-    )
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "noise_mojito"))
 
     # Stash mojito's own noise estimate (f.noise_estimates.xyz) + the raw noise
     # timeseries on the processor for cross-checking the posterior. Costs a copy
     # of the data, so it is off by default.
-    keep_noise_estimates: bool = dataclasses.field(
-        default_factory=env_default("KEEP_NOISE_ESTIMATES", False, bool)
-    )
+    keep_noise_estimates: bool = dataclasses.field(default_factory=env_default("KEEP_NOISE_ESTIMATES"))
 
 
 class MojitoNoiseGlobalFit(_NoiseFitBase):
@@ -296,9 +286,7 @@ class MojitoNoiseGalForGeneralSettings(MojitoNoiseGeneralSettings):
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise_galfor_mojito/")
     )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "noise_galfor_mojito")
-    )
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "noise_galfor_mojito"))
 
 
 class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):

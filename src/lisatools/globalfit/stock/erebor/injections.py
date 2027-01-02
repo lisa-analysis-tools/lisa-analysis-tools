@@ -60,6 +60,7 @@ from .wrappers import (
     get_mbh_phenom_wave_gen,
     get_sobbh_response_wrapper,
 )
+from ....utils.env_register import read_env
 
 import logging
 
@@ -133,7 +134,7 @@ def _resolve_synth_n_sparse(nchannels: int, force_backend: Optional[str]) -> int
     kernel launch, which points at neither the knob nor the limit.
     """
     limit = gb_fd_shared_limit(force_backend)
-    explicit = os.environ.get("GB_SYNTH_N_SPARSE", "").strip()
+    explicit = read_env("GB_SYNTH_N_SPARSE", "").strip()
 
     if explicit:
         n = int(explicit)

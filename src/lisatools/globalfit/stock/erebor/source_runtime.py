@@ -101,6 +101,7 @@ from .wrappers import (
     get_sobbh_response_wrapper,
     get_sobbh_tdionfly_gen,
 )
+from ....utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -531,25 +532,25 @@ def default_source_ids() -> dict:
     """
     ids = {"MBHB": [], "EMRI": [1], "SOBHB": []}
     for cls in ("MBHB", "EMRI", "SOBHB"):
-        env_ids = os.environ.get(f"{cls}_IDS")
+        env_ids = read_env("{BRANCH}_IDS", of=cls)
         if env_ids is not None:
             ids[cls] = [int(x) for x in env_ids.split(",") if x.strip() != ""]
     return normalize_source_ids(ids)
 
 
-def _env_optional_duration(var: str, default: float):
+def _env_optional_duration(var: str):
     """Env float with ''/'none' -> None (MBH_WAVEFORM_DURATION semantics).
 
     Returns:
-        Callable: A ``dataclasses.field`` default factory: ``default`` when
+        Callable: A ``dataclasses.field`` default factory: the default when
         ``var`` is unset, ``None`` for an empty or ``none`` value, else
         ``float(value)``.
     """
 
     def _factory():
-        raw = os.environ.get(var)
+        raw = read_env(var, None)
         if raw is None:
-            return default
+            return default_of(var)
         if raw.strip().lower() in ("", "none"):
             return None
         return float(raw)
@@ -561,7 +562,7 @@ def _env_optional_duration(var: str, default: float):
 # Per-branch settings blocks (shared bases)
 # ============================================================
 #: Hard default of ``SourceMBHSettings.waveform_duration`` (1/12 yr).
-MBH_DEFAULT_WAVEFORM_DURATION = YRSID_SI / 12.0
+MBH_DEFAULT_WAVEFORM_DURATION = default_of("MBH_WAVEFORM_DURATION")
 
 
 @dataclasses.dataclass
@@ -667,23 +668,17 @@ class SourceMBHSettings(MBHSettings):
     # In-model stretch repeats per leaf visit: the expose/fold residual
     # round-trip and the prev_logl batch are paid once per visit, so more
     # repeats amortize the add/remove overhead across more proposals.
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("MBH_NUM_PROP_REPEATS", 25, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("MBH_NUM_PROP_REPEATS"))
     ndim: int = 11
     # Waveform path: legacy phentax (False, default) vs TDI-on-the-fly.
-    use_tdionfly: bool = dataclasses.field(
-        default_factory=env_default("USE_TDIONFLY", False, bool)
-    )
+    use_tdionfly: bool = dataclasses.field(default_factory=env_default("USE_TDIONFLY"))
     # phentax configuration (validated stft_tof choices).
     higher_modes: typing.Tuple[int, ...] = (21, 33, 44)
     phenom_tol: float = 1e-12
     start_freq: float = 7e-5
     # Response Lagrange order. User ruling 2026-09-29: default 8 (PR #82
     # evidence: mismatch flat from order 30 down to 4; ~1.6x cheaper).
-    response_order: int = dataclasses.field(
-        default_factory=env_default("MBH_RESPONSE_ORDER", 8, int)
-    )
+    response_order: int = dataclasses.field(default_factory=env_default("MBH_RESPONSE_ORDER"))
     # Scoring path: "batched" (the MBHBatchedLikeMove: one grid-aligned
     # response launch per chunk of rows on a per-leaf window, segment WDM
     # transform, per-walker residual+PSD), "full" (stock per-row container
@@ -692,34 +687,22 @@ class SourceMBHSettings(MBHSettings):
     # INFO line naming why -- USE_TDIONFLY=1, a non-WDM run domain, or an
     # MBH_WAVEFORM_DURATION env value other than the window
     # (resolve_mbh_batched_cfg). An explicit "batched" still raises on those.
-    likelihood: str = dataclasses.field(
-        default_factory=env_default("MBH_LIKELIHOOD", "auto", str)
-    )
+    likelihood: str = dataclasses.field(default_factory=env_default("MBH_LIKELIHOOD"))
     # Rows per batched generator launch. 8 (was 16; controller ruling
     # 2026-09-30 from the H100 benchmark): B=8 adds +8.5 GB of device memory
     # for 0.037 s/row, B=16 +18.5 GB for 0.034 s/row, and production cards
     # also carry the GB buffers.
-    batch_max_size: int = dataclasses.field(
-        default_factory=env_default("MBH_BATCH_MAX_SIZE", 8, int)
-    )
+    batch_max_size: int = dataclasses.field(default_factory=env_default("MBH_BATCH_MAX_SIZE"))
     # Per-leaf window around the median cold-chain merger (days): kept box =
     # [t - before - margin, t + after + margin]; pad = discarded segment edge
     # (must be >= buffer_time: the response zeroes that much of the head).
     # A data span shorter than the window (3 months, the lite smokes) clamps
     # the kept box to the data's active box and the pads to the grid
     # (mbh_window_layers) instead of refusing the run.
-    window_before_days: float = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_BEFORE_DAYS", 90.0, float)
-    )
-    window_after_days: float = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_AFTER_DAYS", 10.0, float)
-    )
-    window_pad_days: float = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_PAD_DAYS", 4.0, float)
-    )
-    window_margin_days: float = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_MARGIN_DAYS", 1.0, float)
-    )
+    window_before_days: float = dataclasses.field(default_factory=env_default("MBH_WINDOW_BEFORE_DAYS"))
+    window_after_days: float = dataclasses.field(default_factory=env_default("MBH_WINDOW_AFTER_DAYS"))
+    window_pad_days: float = dataclasses.field(default_factory=env_default("MBH_WINDOW_PAD_DAYS"))
+    window_margin_days: float = dataclasses.field(default_factory=env_default("MBH_WINDOW_MARGIN_DAYS"))
     # Batched window lattice DECIMATION FACTOR (2026-10-02; not the mass ratio):
     # the windowed template is generated, responded and WDM-transformed at
     # decimation*dt on Nf/decimation layers -- the same layer_dt, so the same
@@ -730,15 +713,11 @@ class SourceMBHSettings(MBHSettings):
     # 6e6 but 5.7e-5 with a 0.7 % norm loss at 6e5 Msun (its higher-mode ringdown
     # passes the 50 mHz coarse Nyquist). 1 = the data lattice. None (default) is
     # resolved from the data step and Nf, see _mbh_window_decimation.
-    window_decimate: Optional[int] = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_DECIMATE", None, int)
-    )
+    window_decimate: Optional[int] = dataclasses.field(default_factory=env_default("MBH_WINDOW_DECIMATE"))
     buffer_time: float = 15_000.0
     # phentax generation window (None -> full data span).
     waveform_duration: typing.Optional[float] = dataclasses.field(
-        default_factory=_env_optional_duration(
-            "MBH_WAVEFORM_DURATION", MBH_DEFAULT_WAVEFORM_DURATION
-        )
+        default_factory=_env_optional_duration("MBH_WAVEFORM_DURATION")
     )
     tdionfly_margin: float = MBH_TDIONFLY_MARGIN
     logM_prior: typing.Tuple[float, float] = (np.log(1e5), np.log(1e8))
@@ -753,9 +732,7 @@ class SourceMBHSettings(MBHSettings):
     # where the data itself is dropped). The ``t_plunge`` prior's upper edge
     # follows this buffer so every admitted source sits inside its own prior.
     # (Merger-window filtering is MBH-only for now.)
-    mbh_merger_time_buffer: float = dataclasses.field(
-        default_factory=env_default("MBH_MERGER_TIME_BUFFER", 14 * 86400.0, float)
-    )
+    mbh_merger_time_buffer: float = dataclasses.field(default_factory=env_default("MBH_MERGER_TIME_BUFFER"))
     # ---- SOURCE WARM START (user 2026-10-08; lisatools.globalfit.warmstart.sources).
     # On a FRESH store, each leaf whose catalogue id is in the seed store with
     # seed-run optimal SNR (median over cold walkers of sqrt(h_h)) STRICTLY above
@@ -766,20 +743,18 @@ class SourceMBHSettings(MBHSettings):
     # store / SNR knobs are SHARED by mbh, emri and sobbh (like USE_TDIONFLY);
     # the id list is per branch because the store does not record it.
     source_warm_start_store: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_STORE", None, str)
+        default_factory=env_default("SOURCE_WARM_START_STORE")
     )
-    source_warm_start_snr_min: float = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_MIN", 10.0, float)
-    )
+    source_warm_start_snr_min: float = dataclasses.field(default_factory=env_default("SOURCE_WARM_START_SNR_MIN"))
     # NaN seed record (the seed run had MBH_RECORD_DH off): "refuse" (default),
     # "truth" (injection start) or "warm" (seed start regardless of SNR).
     source_warm_start_snr_unknown: str = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN", "refuse", str)
+        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN")
     )
     # The SEED run's catalogue ids for this branch (its MBHB_IDS after its own
     # merger-window filter), any order; "none" disables this branch.
     source_warm_start_ids: typing.Optional[tuple] = dataclasses.field(
-        default_factory=env_default("MBH_SOURCE_WARM_START_IDS", None, parse_id_list)
+        default_factory=env_default("MBH_SOURCE_WARM_START_IDS", cast=parse_id_list)
     )
     # THIS run's catalogue ids in leaf order; COMPUTED by prepare_mbh_branch
     # (never an env knob).
@@ -838,9 +813,7 @@ class SourceEMRISettings(EMRISettings):
             :func:`prepare_emri_branch`.
     """
 
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("EMRI_NUM_PROP_REPEATS", 25, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("EMRI_NUM_PROP_REPEATS"))
     ndim: int = 12
     response_order: int = 40
     # Template path (2026-10-02; default auto since 10-03): "direct" (EMRIDirectLikeMove
@@ -851,47 +824,35 @@ class SourceEMRISettings(EMRISettings):
     # unless the run cannot serve it -- a non-WDM or unidentifiable run domain, channels
     # other than XYZ -- then full with one INFO line). resolve_emri_direct_cfg holds the
     # rules; the cross-check stays on the production generator either way.
-    likelihood: str = dataclasses.field(
-        default_factory=env_default("EMRI_LIKELIHOOD", "auto", str)
-    )
+    likelihood: str = dataclasses.field(default_factory=env_default("EMRI_LIKELIHOOD"))
     # Rows per direct generation: each row holds a full-grid (3, Nf, Nt) float64
     # accumulator while it is built (~150 MB at Nf 1440 x Nt 4320).
-    batch_max_size: int = dataclasses.field(
-        default_factory=env_default("EMRI_BATCH_MAX_SIZE", 8, int)
-    )
+    batch_max_size: int = dataclasses.field(default_factory=env_default("EMRI_BATCH_MAX_SIZE"))
     # The n_ref WDM lookup table on the run's Nf and dt. None (default): the canonical
     # file in the run's folder (general.file_store_dir; on the 6-month grid
     # wdm_lookup_emri_cx_NF1440_DT2p5_TL32_fd8x0p01_nld2.h5; the launchers build it there),
     # else the table that the user's runs share, built in seconds when missing
     # (lisatools.wdm_lookup_store.find_or_build_lookup_table). A path points to a specific
     # table, built there when missing.
-    direct_table: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("EMRI_DIRECT_TABLE", None, str)
-    )
+    direct_table: typing.Optional[str] = dataclasses.field(default_factory=env_default("EMRI_DIRECT_TABLE"))
     # TDI-on-the-fly kernel of the direct template: "dense" (TDDenseTDIWaveform: exact
     # dense-output phases, geometry shared across harmonics, all rows in one launch;
     # needs a lisatools build with TDDenseTDIWaveformWrap) or "spline".
-    direct_response: str = dataclasses.field(
-        default_factory=env_default("EMRI_DIRECT_RESPONSE", "dense", str)
-    )
+    direct_response: str = dataclasses.field(default_factory=env_default("EMRI_DIRECT_RESPONSE"))
     # Trajectory fan-out: worker PROCESSES integrating a direct batch's inspirals
     # (few.trajectory.pool); 0 integrates serially. Each worker is one CPU core:
     # the launcher's --cpus-per-task must cover them.
-    traj_workers: int = dataclasses.field(
-        default_factory=env_default("EMRI_TRAJ_WORKERS", 0, int)
-    )
+    traj_workers: int = dataclasses.field(default_factory=env_default("EMRI_TRAJ_WORKERS"))
     # SOURCE WARM START: see SourceMBHSettings (shared store / SNR knobs).
     source_warm_start_store: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_STORE", None, str)
+        default_factory=env_default("SOURCE_WARM_START_STORE")
     )
-    source_warm_start_snr_min: float = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_MIN", 10.0, float)
-    )
+    source_warm_start_snr_min: float = dataclasses.field(default_factory=env_default("SOURCE_WARM_START_SNR_MIN"))
     source_warm_start_snr_unknown: str = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN", "refuse", str)
+        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN")
     )
     source_warm_start_ids: typing.Optional[tuple] = dataclasses.field(
-        default_factory=env_default("EMRI_SOURCE_WARM_START_IDS", None, parse_id_list)
+        default_factory=env_default("EMRI_SOURCE_WARM_START_IDS", cast=parse_id_list)
     )
     # computed by prepare_emri_branch
     injection_ids: typing.Optional[tuple] = None
@@ -975,13 +936,9 @@ class SourceSOBBHSettings(SOBBHSettings):
             :func:`prepare_sobbh_branch`.
     """
 
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("SOBBH_NUM_PROP_REPEATS", 25, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("SOBBH_NUM_PROP_REPEATS"))
     ndim: int = 11
-    use_tdionfly: bool = dataclasses.field(
-        default_factory=env_default("USE_TDIONFLY", True, bool)
-    )
+    use_tdionfly: bool = dataclasses.field(default_factory=env_default("USE_TDIONFLY", True))
     n_grid: int = 2048
     buffer_time: float = 5000.0
     response_order: int = 40
@@ -1004,9 +961,7 @@ class SourceSOBBHSettings(SOBBHSettings):
     # wrap is the move's own slow generator: the built-in fast-vs-slow
     # cross-check (base default on; the launchers set SOBBH_CHECK_LL=0,
     # SOBBH_CHECK_LL_EVERY=30) and the "full" path.
-    likelihood: str = dataclasses.field(
-        default_factory=env_default("SOBBH_LIKELIHOOD", "lookup", str)
-    )
+    likelihood: str = dataclasses.field(default_factory=env_default("SOBBH_LIKELIHOOD"))
     # chunked-path knobs (see lisatools.chunked_het.WDMComputationsBase).
     # Nt_sub errs SMALL (short chunks): the per-chunk heterodyne collapses
     # a source whose intra-chunk frequency sweep exceeds the band (measured
@@ -1023,9 +978,7 @@ class SourceSOBBHSettings(SOBBHSettings):
     # At 6 mo the worst catalogue chirper (id 0, 15.27 mHz, 1.6 yr from
     # merger) allows nt_sub <= ~49 -> the 32 default is safe; at 1 yr the
     # same source needs <= ~21 -> 32 is NOT, which is why auto exists.
-    nt_sub: int = dataclasses.field(
-        default_factory=env_default("SOBBH_NT_SUB", 32, int)
-    )
+    nt_sub: int = dataclasses.field(default_factory=env_default("SOBBH_NT_SUB"))
     # AUTO/check criterion: target intra-chunk carrier sweep in WDM
     # LAYERS per chunk. MEASURED (6-mo removal-null sweep, 2026-08-25,
     # scripts/sobbh/sobbh_removal_null_6mo.py): the removal-residual
@@ -1035,76 +988,52 @@ class SourceSOBBHSettings(SOBBHSettings):
     # fraction 5.6e-4), tolerable to ~7 with fill half-width >= 4
     # (<=2e-3), hard collapse by ~14 at any fill width. 3.5 targets the
     # measured optimum.
-    sweep_max_layers: float = dataclasses.field(
-        default_factory=env_default("SOBBH_SWEEP_MAX_LAYERS", 3.5, float)
-    )
+    sweep_max_layers: float = dataclasses.field(default_factory=env_default("SOBBH_SWEEP_MAX_LAYERS"))
     # Worst-case leading-order fdot [Hz/s] at the end of the observation
     # window over the branch's injected sources; COMPUTED by
     # prepare_sobbh_branch (never an env knob). None -> auto/check skipped.
     chirp_fdot_max: typing.Optional[float] = None
-    n_sparse: int = dataclasses.field(
-        default_factory=env_default("SOBBH_N_SPARSE", 256, int)
-    )
-    n_pad: int = dataclasses.field(
-        default_factory=env_default("SOBBH_N_PAD", 4, int)
-    )
-    m_band_half_width: int = dataclasses.field(
-        default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH", 3, int)
-    )
+    n_sparse: int = dataclasses.field(default_factory=env_default("SOBBH_N_SPARSE"))
+    n_pad: int = dataclasses.field(default_factory=env_default("SOBBH_N_PAD"))
+    m_band_half_width: int = dataclasses.field(default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH"))
     # band half-width for the RESIDUAL/template fill (the engine-installed
     # chunked signal_gen). Wider than the scoring band on purpose: fill
     # truncation lands in the SHARED residual every other branch sees, so
     # err wide (fill mismatch ~3e-4 at 6; scoring stays narrow and fast).
-    fill_m_band_half_width: int = dataclasses.field(
-        default_factory=env_default("SOBBH_FILL_M_BAND_HALF_WIDTH", 8, int)
-    )
+    fill_m_band_half_width: int = dataclasses.field(default_factory=env_default("SOBBH_FILL_M_BAND_HALF_WIDTH"))
     # ---- "lookup" likelihood (SOBBHLookupComputations: batched TDI-on-the-fly + n_ref WDM
     # lookup table; docs/sobbh-wdm-lookup.md). The table must have the run's layer duration
     # (``Nf * dt``, 3600 s in production); any sampling with that product works.
-    lookup_table_path: str = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_TABLE_PATH", "", str)
-    )
+    lookup_table_path: str = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_TABLE_PATH"))
     # layers each side of the carrier layer per pixel (5 layers for 2; SOBBH |fdot| < 0.01
     # layer units everywhere realistic, so 2 is converged)
-    lookup_num_m_layers: int = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_NUM_M_LAYERS", 2, int)
-    )
+    lookup_num_m_layers: int = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_NUM_M_LAYERS"))
     # response evaluation step [s] for the per-channel amplitude/phase splines: a SPARSE grid
     # (12 h; one point per 12 pixels), ending exactly at the window and kept inside the orbit
     # tables. 1800 .. 86400 s reproduce the 600-s gate to every printed digit at 6 months; the
     # spline error grows as the step to the fourth (24 h = 16x the 12-h error, still 5e-5 rad
     # for the chirpiest in-band case), so 12 h keeps a margin. tests/test_sobbh_sparse_response.py
-    lookup_eval_dt: float = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_EVAL_DT", 43200.0, float)
-    )
+    lookup_eval_dt: float = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_EVAL_DT"))
     # table interpolation: "spline" (the table's uniform cubic B-spline; the fused kernels'
     # semantics), "cubic" (Keys) or "linear"
-    lookup_interp: str = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_INTERP", "spline", str)
-    )
+    lookup_interp: str = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_INTERP"))
     # rows per tracer / lookup block (bounds their temporaries, ~17 MB per row at 6 months);
     # the response is built once per call for all rows
-    lookup_row_batch: int = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_ROW_BATCH", 32, int)
-    )
+    lookup_row_batch: int = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_ROW_BATCH"))
     # the fused C++/CUDA lookup (sobbh_lookup_kernel.cu: response splines -> <d|h>, <h|h> or the
     # fill in one launch): "auto" = when the backend module has it, "kernel" = required,
     # "python" = the Python lookup (tracer / lookup / inner in row blocks)
-    lookup_kernel: str = dataclasses.field(
-        default_factory=env_default("SOBBH_LOOKUP_KERNEL", "auto", str)
-    )
+    lookup_kernel: str = dataclasses.field(default_factory=env_default("SOBBH_LOOKUP_KERNEL"))
     # SOURCE WARM START: see SourceMBHSettings (shared store / SNR knobs).
     source_warm_start_store: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_STORE", None, str)
+        default_factory=env_default("SOURCE_WARM_START_STORE")
     )
-    source_warm_start_snr_min: float = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_MIN", 10.0, float)
-    )
+    source_warm_start_snr_min: float = dataclasses.field(default_factory=env_default("SOURCE_WARM_START_SNR_MIN"))
     source_warm_start_snr_unknown: str = dataclasses.field(
-        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN", "refuse", str)
+        default_factory=env_default("SOURCE_WARM_START_SNR_UNKNOWN")
     )
     source_warm_start_ids: typing.Optional[tuple] = dataclasses.field(
-        default_factory=env_default("SOBBH_SOURCE_WARM_START_IDS", None, parse_id_list)
+        default_factory=env_default("SOBBH_SOURCE_WARM_START_IDS", cast=parse_id_list)
     )
     # computed by prepare_sobbh_branch
     injection_ids: typing.Optional[tuple] = None
@@ -2043,7 +1972,7 @@ def _mbh_batched_blockers(mbh, domain_settings, *, explicit_batched) -> list:
             )
     elif not issubclass(cls, WDMSettings):
         out.append(f"the run domain is {cls.__name__}, not WDM")
-    explicit = os.environ.get("MBH_WAVEFORM_DURATION")
+    explicit = read_env("MBH_WAVEFORM_DURATION", None)
     duration = mbh.waveform_duration
     if explicit is not None and (duration is None or abs(float(duration) - before) > 1.0):
         out.append(
@@ -2141,7 +2070,7 @@ def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
         else:
             mode = "batched"
     if mode == "batched":
-        explicit = os.environ.get("MBH_WAVEFORM_DURATION")
+        explicit = read_env("MBH_WAVEFORM_DURATION", None)
         if explicit is None and (
             duration is None
             or (

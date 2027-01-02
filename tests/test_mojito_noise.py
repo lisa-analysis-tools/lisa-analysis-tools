@@ -103,14 +103,25 @@ class ResumePinTest(unittest.TestCase):
     LTTS = np.array([8.3, 8.31, 8.32, 8.33, 8.34, 8.35])
 
     def _resolve(self, env, **kw):
+        """The arms that the fit of a noise file uses. The brick is not read: the delays are given."""
         from unittest import mock
 
-        est = object.__new__(MojitoNoiseEstimates)   # explicit ltts: no file read
-        with mock.patch.dict(os.environ, env):
+        from lisatools import sensitivity
+        from lisatools.globalfit.stock.erebor.noise import noise_params_from_file
+
+        est, used = object.__new__(MojitoNoiseEstimates), []
+
+        def fit(path, *, tdi_generation, unequal_arms):
+            used.append(est._resolve_fit_ltts(self.LTTS, tdi_generation, unequal_arms))
+            return 1.0, 2.0
+
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(sensitivity, "estimate_noise_params_from_file", fit):
             for k in ("MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM", "MOJITO_PSD_FIT_UNEQUAL_ARM"):
                 if k not in env:
                     os.environ.pop(k, None)
-            return est._resolve_fit_ltts(self.LTTS, 2, **kw)
+            self.assertEqual(noise_params_from_file("brick.h5", **kw), [1.0, 2.0])
+        return used[0]
 
     def test_the_pin_forces_equal_arms_for_the_run(self):
         self.assertIsNone(self._resolve({"MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM": "0"}))
@@ -330,12 +341,11 @@ class RealBrickTest(unittest.TestCase):
     def test_a_pinned_run_keeps_its_equal_arm_pair_but_the_truth_does_not(self):
         from unittest import mock
 
-        from lisatools.globalfit.stock.erebor.noise import psd_truth_levels
-        from lisatools.sensitivity import estimate_noise_params_from_file
+        from lisatools.globalfit.stock.erebor.noise import noise_params_from_file, psd_truth_levels
 
         with mock.patch.dict(os.environ, {"MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM": "0"}):
             os.environ.pop("PSD_TRUTH", None)
-            run_pair = estimate_noise_params_from_file(_find_brick())
+            run_pair = noise_params_from_file(_find_brick())
             truth = psd_truth_levels(noise_file=_find_brick())
         # the run's pinned reference: the equal-arm fit, bit-for-bit what
         # the 6mo store was started with (submit_gf_6mo_v9_4gpu.sh)

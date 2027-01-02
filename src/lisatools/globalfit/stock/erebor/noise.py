@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import typing
+import warnings
 from typing import Any, Optional
 
 import numpy as np
@@ -56,6 +57,7 @@ from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default, ten_to_the_x
 from ...moves.eigen_refresh import eigen_info_route
+from ....utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +216,7 @@ class PSDSettings(Settings):
 
     # the psd move's OWN ladder size (noise-move split 2026-07: psd, galfor,
     # and sgwb each carry an independent move + ladder + ntemps knob)
-    ntemps: int = dataclasses.field(default_factory=env_default("PSD_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("PSD_NTEMPS"))
     psd_kwargs: typing.Dict = dataclasses.field(default_factory=dict)
     nleaves_max: int = 1
     nleaves_min: int = 1
@@ -223,9 +225,7 @@ class PSDSettings(Settings):
     injection: Optional[np.ndarray] = None
     # TODO check: keep/remove/document -- field has no reader anywhere (spline-PSD placeholder)
     nknots: Optional[int] = None
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("PSD_NUM_PROP_REPEATS", 10, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("PSD_NUM_PROP_REPEATS"))
     # Instrument-noise model choice for this branch — swap it the way a source
     # branch swaps its waveform. ``None`` -> the backend default
     # (``InstrumentNoise`` + ``LISAModel``, name ``model_name``). The variant's
@@ -246,46 +246,24 @@ class PSDSettings(Settings):
     # (PSDMove, the sensitivity backend) still sees linear levels -- the two
     # levels span decades, so a linear-uniform prior/proposal wastes most of
     # its steps at the top of the range. Knob: ``PSD_LOG_SAMPLING``.
-    log_sampling: bool = dataclasses.field(
-        default_factory=env_default("PSD_LOG_SAMPLING", False, bool)
-    )
+    log_sampling: bool = dataclasses.field(default_factory=env_default("PSD_LOG_SAMPLING"))
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
     # walkers). See PSDMove._resolve_inner_kind.
-    inner_move_kind: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("PSD_INNER_MOVE_KIND", None, str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("PSD_EIGEN_REFRESH", 10, int)
-    )
-    eigen_info: str = dataclasses.field(
-        default_factory=env_default("PSD_EIGEN_INFO", "expected", eigen_info_route)
-    )
-    eigen_eps_rel: float = dataclasses.field(
-        default_factory=env_default("PSD_EIGEN_EPS_REL", 1e-4, float)
-    )
+    inner_move_kind: typing.Optional[str] = dataclasses.field(default_factory=env_default("PSD_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("PSD_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("PSD_EIGEN_INFO", cast=eigen_info_route))
+    eigen_eps_rel: float = dataclasses.field(default_factory=env_default("PSD_EIGEN_EPS_REL"))
     # --- tiled per-walker ensemble search (SEARCH stages only) ---------------
     # See the matching block on GalForSettings for the rationale. 10 repeats
     # clears eryn's red/blue floor of 2*ndim for the psd branch's 4 columns
     # with room to spare.
-    ensemble_search: bool = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_SEARCH", False, bool)
-    )
-    ensemble_repeats: int = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_REPEATS", 10, int)
-    )
-    ensemble_spread_lo: float = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_SPREAD_LO", 1.0, float)
-    )
-    ensemble_spread_hi: float = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_SPREAD_HI", 10.0, float)
-    )
-    ensemble_scale0: float = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_SCALE0", 1e-3, float)
-    )
-    ensemble_scale_tries: int = dataclasses.field(
-        default_factory=env_default("PSD_ENSEMBLE_SCALE_TRIES", 4, int)
-    )
+    ensemble_search: bool = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_SEARCH"))
+    ensemble_repeats: int = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_REPEATS"))
+    ensemble_spread_lo: float = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_SPREAD_LO"))
+    ensemble_spread_hi: float = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_SPREAD_HI"))
+    ensemble_scale0: float = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_SCALE0"))
+    ensemble_scale_tries: int = dataclasses.field(default_factory=env_default("PSD_ENSEMBLE_SCALE_TRIES"))
 
 
 class PSDSetup(Setup):
@@ -476,7 +454,7 @@ GALFOR_FREQ_PRIOR_ENV = {"fk": "GALFOR_FK_PRIOR", "f_1": "GALFOR_F1_PRIOR",
 
 def _range_from_env(name: str):
     """``<name>="lo,hi"`` (Hz) -> ``(lo, hi)``, or ``None`` when unset."""
-    raw = os.environ.get(name, "").strip()
+    raw = read_env(name, "").strip()
     if not raw:
         return None
     parts = [p.strip() for p in raw.split(",")]
@@ -553,7 +531,7 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
             ``0 < lo < hi``.
     """
     if alpha_max is None:
-        _env = os.environ.get("GALFOR_ALPHA_MAX")
+        _env = read_env("GALFOR_ALPHA_MAX")
         alpha_max = float(_env) if _env else None
     if freq_range is None:
         freq_range = _freq_range_from_env()
@@ -845,15 +823,13 @@ class GalForSettings(Settings):
     """
 
     # the galfor move's OWN ladder size (noise-move split 2026-07)
-    ntemps: int = dataclasses.field(default_factory=env_default("GALFOR_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("GALFOR_NTEMPS"))
     galfor_kwargs: typing.Dict = dataclasses.field(default_factory=dict)
     transform: Optional[TransformContainer] = None
     nleaves_max: int = 1
     nleaves_min: int = 1
     ndim: int = 5
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("GALFOR_NUM_PROP_REPEATS", 10, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("GALFOR_NUM_PROP_REPEATS"))
     # Spectral / modulation model choice for this branch — swap it the way a
     # source branch swaps its waveform (``fit.galfor.stochastic_fn = ...``).
     # ``None`` -> the sensitivity backend's default
@@ -867,24 +843,14 @@ class GalForSettings(Settings):
     # physical support plus a ``10**x`` transform, so the foreground model
     # still receives linear parameters. Each of the four spans 4-12 decades,
     # where linear proposals crawl. Knob: ``GALFOR_LOG_SAMPLING``.
-    log_sampling: bool = dataclasses.field(
-        default_factory=env_default("GALFOR_LOG_SAMPLING", True, bool)
-    )
+    log_sampling: bool = dataclasses.field(default_factory=env_default("GALFOR_LOG_SAMPLING"))
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
     # walkers). See PSDMove._resolve_inner_kind.
-    inner_move_kind: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("GALFOR_INNER_MOVE_KIND", None, str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("GALFOR_EIGEN_REFRESH", 10, int)
-    )
-    eigen_info: str = dataclasses.field(
-        default_factory=env_default("GALFOR_EIGEN_INFO", "expected", eigen_info_route)
-    )
-    eigen_eps_rel: float = dataclasses.field(
-        default_factory=env_default("GALFOR_EIGEN_EPS_REL", 1e-4, float)
-    )
+    inner_move_kind: typing.Optional[str] = dataclasses.field(default_factory=env_default("GALFOR_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("GALFOR_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("GALFOR_EIGEN_INFO", cast=eigen_info_route))
+    eigen_eps_rel: float = dataclasses.field(default_factory=env_default("GALFOR_EIGEN_EPS_REL"))
     # --- tiled per-walker ensemble search (SEARCH stages only) ---------------
     # A one-walker block has no stretch complement, so the inner proposal
     # falls back to `eigen` -- and that path returned a non-positive
@@ -895,28 +861,16 @@ class GalForSettings(Settings):
     # Only fires inside a search stage (PSDMove._ensemble_search_active);
     # PE is untouched. 10 repeats is eryn's red/blue floor of 2*ndim for
     # galfor's 5 columns.
-    ensemble_search: bool = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_SEARCH", False, bool)
-    )
-    ensemble_repeats: int = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_REPEATS", 10, int)
-    )
+    ensemble_search: bool = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_SEARCH"))
+    ensemble_repeats: int = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_REPEATS"))
     # Closed loop on the MEASURED logL spread: perturb, score, rescale until
     # each walker's inner ensemble spans [lo, hi] logL. `scale0` is the
     # opening guess as a fraction of the prior box width -- safe at O(1) now
     # that GALFOR_LOG_SAMPLING makes the columns O(1) wide.
-    ensemble_spread_lo: float = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_SPREAD_LO", 1.0, float)
-    )
-    ensemble_spread_hi: float = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_SPREAD_HI", 10.0, float)
-    )
-    ensemble_scale0: float = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_SCALE0", 1e-3, float)
-    )
-    ensemble_scale_tries: int = dataclasses.field(
-        default_factory=env_default("GALFOR_ENSEMBLE_SCALE_TRIES", 4, int)
-    )
+    ensemble_spread_lo: float = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_SPREAD_LO"))
+    ensemble_spread_hi: float = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_SPREAD_HI"))
+    ensemble_scale0: float = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_SCALE0"))
+    ensemble_scale_tries: int = dataclasses.field(default_factory=env_default("GALFOR_ENSEMBLE_SCALE_TRIES"))
 
 
 class GalForSetup(Setup):
@@ -1250,6 +1204,48 @@ def wire_unequal_arm_psd(gs, psd) -> None:
             setattr(psd, key, value)
 
 
+def reference_fit_with_unequal_arms() -> bool:
+    """``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM``: fit the reference levels with the real arms?
+
+    NOTE WHAT THIS KNOB IS NOT. It does not touch the run's noise MODEL.
+    ``UNEQUAL_ARM=1`` selects :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`
+    as the component the likelihood whitens with, and that is unaffected here.
+    This knob governs only the REFERENCE fit -- the least-squares
+    extraction of a single ``(Soms_d, Sa_a)`` pair from the brick's
+    tabulated estimates, which becomes ``general.psd_injection``.
+
+    THIS EXISTS TO LET AN IN-FLIGHT RUN RESUME. The coarse
+    delayed-acceptance fiducial digest is a SHA-256 over those levels'
+    raw float64 bytes, so moving them by the 0.26% / 0.59% the arm model
+    is worth changes the digest and ``_open_run_backend`` refuses the
+    resume ("stored noise-model identity differs from the configured
+    one"). Measured on the mojito-light NOISE brick 2026-09-23:
+
+        unequal arms (default)  1.500004011496e-11  3.000107254658e-15
+        equal arms   (=0)       1.496182116469e-11  2.982411739286e-15
+
+    A store written before 2026-09-23 carries the second pair. Set the
+    knob to 0 for that store; leave it alone for anything new, where the
+    arm model is simply the better answer.
+    """
+    value = read_env("MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM", None)
+    if value is None:
+        # Legacy spelling, shipped 2026-09-23 in 1ec78bda and renamed the
+        # same day. Honoured rather than ignored: a hard rename would quietly
+        # hand a runbook the unequal-arm levels and fail its resume all over
+        # again -- the exact failure this knob was added to fix.
+        value = read_env("MOJITO_PSD_FIT_UNEQUAL_ARM")
+        if value is not None:
+            warnings.warn(
+                "MOJITO_PSD_FIT_UNEQUAL_ARM is deprecated; use "
+                "MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM (same values). The "
+                "old name is still honoured.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+    return value != "0"
+
+
 def noise_params_from_file(
     noise_file: str,
     band: typing.Optional[typing.Tuple[float, float]] = None,
@@ -1262,7 +1258,10 @@ def noise_params_from_file(
     fit band is clipped to the tabulated grid. Returns ``None`` (with a
     warning) if the fit fails, so callers can fall back to the stock levels.
     ``honor_resume_pin=False`` ignores ``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM``
-    (diagnostics only; a run's ``general.psd_injection`` keeps honouring it).
+    (diagnostics only; a run's ``general.psd_injection`` keeps honouring it):
+    the diagnostic truth line (:func:`psd_truth_levels`) must be the unequal-arm
+    fit even inside a pinned run's environment -- the monitor rank inherits the
+    launcher's ``=0`` and used to draw the equal-arm pair as "injected" (2026-10-09).
     The production launchers export ``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM=1``.
 
     Args:
@@ -1279,7 +1278,7 @@ def noise_params_from_file(
     from lisatools.sensitivity import estimate_noise_params_from_file
 
     kwargs = {"tdi_generation": tdi_generation,
-              "honor_resume_pin": bool(honor_resume_pin)}
+              "unequal_arms": not honor_resume_pin or reference_fit_with_unequal_arms()}
     if band is not None:
         kwargs["band"] = (float(band[0]), float(band[1]))
     try:
@@ -1346,7 +1345,7 @@ def psd_truth_levels(
     Raises:
         ValueError: When ``PSD_TRUTH`` is set but is not two numbers.
     """
-    env = os.environ.get("PSD_TRUTH")
+    env = read_env("PSD_TRUTH")
     if env:
         parts = [p for p in env.replace(",", " ").split() if p]
         if len(parts) != 2:
