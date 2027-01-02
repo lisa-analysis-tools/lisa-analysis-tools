@@ -28,7 +28,7 @@ for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
     except ImportError as error:
         problems.append(f"{module.name}: {error}")
 print(seen, "modules")
-sys.exit("\\n".join(problems))
+sys.exit("\\n".join(problems) or 0)
 """
 
 
