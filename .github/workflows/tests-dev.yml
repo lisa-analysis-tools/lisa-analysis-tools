@@ -114,11 +114,7 @@ jobs:
           FEW_FILE_ALLOW_DOWNLOAD: ${{ matrix.part == 'emri' && 'yes' || 'no' }}
         run: |
           mkdir -p report; cd LISAanalysistools
-          python -m pytest -q -p no:cacheprovider tests/test_restart.py -k "RealRanks" 2>&1 | tee ../report/trial.log | tail -60
-          cat > /tmp/a.py <<'EOP'
-          import sys; print("hello", sys.argv, flush=True); import tests
-          EOP
-          mpiexec --oversubscribe -n 3 python /tmp/a.py 2>&1 | tail -20 | tee -a ../report/trial.log
+          python -W ignore tests/trial_rows.py 2>&1 | tee ../report/trial.log
       - name: Summary
         if: always()
         run: |
