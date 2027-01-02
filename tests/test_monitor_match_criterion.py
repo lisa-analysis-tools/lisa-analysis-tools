@@ -24,7 +24,7 @@ class MatchCriterionSourceTest(unittest.TestCase):
 
     def test_match_panels_are_on_by_default(self):
         self.assertIn(
-            'SHOW_MATCH_STATS = os.environ.get("GF_MONITOR_MATCH_STATS", "1") != "0"',
+            'SHOW_MATCH_STATS = read_env("GF_MONITOR_MATCH_STATS") != "0"',
             self.src)
 
     def test_headline_numbers_come_from_the_overlap_match(self):

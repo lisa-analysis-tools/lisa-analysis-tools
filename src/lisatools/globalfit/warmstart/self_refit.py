@@ -968,7 +968,7 @@ class WarmSelfWatchdog:
 
         iv = self.save_interval
         frac = (elapsed / iv) if iv else None
-        warn_frac = _num("GF_MONITOR_WARN_FRAC", 0.25)
+        warn_frac = _num("GF_MONITOR_WARN_FRAC")
         if dropped_delta <= 0:            # a drop verdict is not a new build
             self.builds += 1
             self.total_build_s += elapsed
