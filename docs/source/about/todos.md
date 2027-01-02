@@ -12,9 +12,9 @@ both. Last reviewed: 31 December 2026.
 **What does the amplitude of the Galactic foreground mean?**
 The response of the noise model to a stochastic signal is 4x²sin²x in TDI 1.5 and 4x²sin²x sin²2x
 in TDI 2, but the step from one to the other is a factor of 4 sin²2x. For a background given as an
-energy density this is repaired: it gets the exact response, 4.8x²sin²x and 19.2x²sin²x sin²2x
-(`tests/test_background_response.py`). The foreground keeps the old one, because stored fits have
-been made with it and its amplitude is a free number. So the same amplitude stands for a foreground
+energy density the exact response is 4.8x²sin²x and 19.2x²sin²x sin²2x, so an Omega_gw fitted in
+TDI 2 is 4.8 times too large today (pull request #147 repairs it). The foreground keeps the response
+of today, because stored fits have been made with it and its amplitude is a free number. So the same amplitude stands for a foreground
 that is four times stronger in TDI 1.5 than in TDI 2, and the stock curve
 `FittedHyperbolicTangentGalacticForeground` is probably four times too weak in TDI 2.
 In the channels A and E of TDI 2 the foreground also lacks the factor 3/2 against X, and in T it is

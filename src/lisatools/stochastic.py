@@ -70,10 +70,6 @@ class StochasticContribution(ABC):
     """
 
     ndim = None
-    #: ``get_Sh`` is the spectrum of each polarization that belongs to an energy density
-    #: ``Omega_gw``. Then the response of TDI is fixed by physics, and the noise model applies
-    #: it (``Sensitivity.background_factor``). For the foreground the amplitude is a free number.
-    energy_density = False
     added_stochastic_list = []
 
     @classmethod
@@ -450,7 +446,6 @@ class PowerLawSGWB(StochasticContribution):
     """
 
     ndim = 2
-    energy_density = True
 
     @staticmethod
     def specific_Sh_function(
@@ -499,7 +494,6 @@ class LogNormalSGWB(StochasticContribution):
     """
 
     ndim = 3
-    energy_density = True
 
     @staticmethod
     def specific_Sh_function(
@@ -583,7 +577,6 @@ class PhaseTransitionSGWB(StochasticContribution):
     """
 
     ndim = 4
-    energy_density = True
 
     @staticmethod
     def specific_Sh_function(

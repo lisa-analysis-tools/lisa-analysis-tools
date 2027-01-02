@@ -279,10 +279,6 @@ These lines concern things that were never in a released version.
   galactic binaries, none was looked for again. (#161)
 - `gb_no_fg`, continued or started with binaries, left out the lookup tables and the signal heterodyne
   without a word. An iteration took 100 times longer. `vgb` left out the tables. (#161)
-- **The response to a stochastic background was 4.8 times too weak in TDI 2, and 1.2 times in TDI
-  1.5,** for templates given as an energy density (`PowerLawSGWB`, `LogNormalSGWB`,
-  `PhaseTransitionSGWB`). A fitted Omega_gw came out too large by the same factor. The galactic
-  foreground does not change. (#147)
 - Galactic and verification binaries: the limit on a block of in-model steps made the posterior of the
   frequency derivative too narrow, by up to 13 % in the cases that were measured. (#144)
 - Verification binaries in the first and last frequency band never moved in phase, inclination and

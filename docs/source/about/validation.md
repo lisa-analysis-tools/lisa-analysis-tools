@@ -34,14 +34,11 @@ little code with the one that is tested.
 | Extreme mass-ratio inspirals: the fast template of the fit | other route: the sum over all modes in the time domain; three sources, 30 days | mismatch 6e-6 to 2e-5 | `reference/test_emri.py` |
 | Stellar-mass binaries: the fast template from a table | other route: the exact template | mismatch 2e-8 | `test_stock_waveform_alignment.py` |
 | The response does not depend on the frame (ecliptic or equatorial) in which sky and orbits are given | itself | the same signal. If only the angles are changed, it is not | `test_orbit_frames.py` |
-| Stochastic background, power in X, Y, Z, A, E, T and the correlation of X and Y | other route: plane waves from all directions through the links of a triangle | 1 to 2 % below 3 mHz. At 10 mHz the model is 10 % too large | `test_background_response.py` |
 
-Two of these comparisons found errors:
+One of these comparisons found an error:
 
 - **BBHx 1.1.0 to 1.2.5: the frequency-domain response is wrong** (two arms exchanged, one delay counted twice). If you
   analysed data from another code with it, check your results. The ready-made global fits do not use it.
-- **A stochastic background was 4.8 times too weak in TDI 2** in development versions of lisatools before 2027. See the
-  [changelog](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/CHANGELOG.md).
 
 ## The fast likelihoods
 
