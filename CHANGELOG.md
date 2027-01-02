@@ -102,7 +102,7 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `fit.check()` says in minutes whether a fit will run, and how long it will take: it looks at the settings, the recipe, the
   ranks, the files and the memory, and runs each stage once in a temporary folder, with a check of the residuals
   after every operator. `fit.check(level="fast")` takes a second and needs neither data nor a GPU. For the staged run:
-  `lisatools_globalfit --check`.
+  `lisatools_globalfit --check`. (#179)
 - A page with every environment variable, its default and what it does. The list is
   `lisatools.utils.env_register`. A misspelt variable gives a warning that names the nearest ones, when the first fit
   is made. (#170)
