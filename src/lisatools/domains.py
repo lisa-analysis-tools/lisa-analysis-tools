@@ -591,6 +591,9 @@ class DomainBase:
                 if getattr(self, key, None) != getattr(other, key, None)
             )
             raise ValueError(f"Can only {doing} a signal on the same grid: {why}.")
+        if self.nchannels != other.nchannels:
+            raise ValueError(f"Can only {doing} a signal with as many channels; got {self.nchannels} and "
+                             f"{other.nchannels}.")
         _check_same_data(self, other)
 
     def __add__(self, other: DomainBase):

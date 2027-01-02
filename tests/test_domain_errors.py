@@ -107,6 +107,15 @@ class DomainErrorsTest(unittest.TestCase):
             with self.assertRaises(error):
                 whole.get_slice(index)
 
+    def test_another_number_of_channels(self):
+        """One channel was added to all three."""
+        one = TDSignal(np.ones((1, 1024)), self.td.settings)
+        for call in (lambda: self.td + one, lambda: self.td - one):
+            with self.assertRaisesRegex(ValueError, "as many channels; got 3 and 1"):
+                call()
+        batch = TDSignal(np.ones((2, 3, 1024)), self.td.settings)
+        self.assertEqual((batch - self.td).shape, (2, 3, 1024))
+
     def test_signals_and_numbers(self):
         for call in (lambda: self.td + 1.0, lambda: self.td - np.ones(3), lambda: self.td * "a", lambda: self.td / None):
             with self.assertRaisesRegex(ValueError, "got (float|ndarray|str|NoneType)"):
