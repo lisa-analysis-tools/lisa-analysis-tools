@@ -18,7 +18,7 @@ What lives here:
 * the sampler :class:`GlobalFitEngine`, an eryn
   :class:`~eryn.ensemble.EnsembleSampler` that carries the shared
   :class:`~lisatools.analysiscontainer.AnalysisContainerArray`, and its model
-  tuple :data:`GlobalFitInfo`.
+  tuple :class:`GlobalFitInfo`.
 
 Pipeline position: ``StockGlobalFit.build`` (:mod:`lisatools.globalfit.stock`)
 builds the :class:`GeneralSetup`, one :class:`Setup` per branch and then the
@@ -32,7 +32,7 @@ tempers on its own ladder inside its sub-state; ``erebor.blank`` is the
 exception (engine ladder ``NTEMPS``, default 2, for its simple-API branches).
 
 Note:
-    ``__all__`` names only :data:`GlobalFitInfo` and :class:`GlobalFitEngine`,
+    ``__all__`` names only :class:`GlobalFitInfo` and :class:`GlobalFitEngine`,
     so ``automodule :members:`` in the Sphinx docs renders only those two; the
     other classes are imported directly (``from lisatools.globalfit.engine
     import GeneralSettings, Settings, Setup``).
@@ -1144,25 +1144,44 @@ class EngineInfo:
     branch_backends: typing.Dict[str, eryn_Backend] = None
 
 
-#: The ``model`` every global-fit move receives (from
-#: :meth:`GlobalFitEngine.get_model` on the head; built by hand on a compute
-#: rank): ``analysis_container_arr`` (this rank's
-#: :class:`~lisatools.analysiscontainer.AnalysisContainerArray`, the residuals
-#: the moves score against), ``map_fn`` (the pool's ``map`` or the builtin) and
-#: ``random`` (the RNG, a ``numpy.random.RandomState``). Unlike eryn's ``Model``
-#: it carries no likelihood or prior callables. ``own_sources`` says which sources lisatools has left
-#: in the residual for the operator that receives the model: ``{branch: boolean array (walkers,
-#: sources)}``, see :class:`~lisatools.globalfit.branchview.OwnResidual`. It is empty elsewhere.
-GlobalFitInfo = namedtuple(
+class GlobalFitInfo(namedtuple(
     "GlobalFitInfo",
-    (
-        "analysis_container_arr",
-        "map_fn",
-        "random",
-        "own_sources",
-    ),
-    defaults=({},),
-)
+    ("analysis_container_arr", "map_fn", "random", "own_sources", "placement", "fanout"),
+    defaults=({}, None, None),
+)):
+    """The ``model`` that every operator receives in ``propose(model, state)``.
+
+    It comes from :meth:`GlobalFitEngine.get_model` on the head, and from
+    :meth:`~lisatools.globalfit.run.GlobalFit.prepare_compute` on the other compute ranks.
+    Unlike eryn's ``Model`` it has no functions for the likelihood or the prior.
+
+    Attributes:
+        analysis_container_arr (AnalysisContainerArray): The residuals and the noise of the
+            walkers of this rank.
+        map_fn (Callable): The ``map`` of the pool, or the builtin one.
+        random (numpy.random.RandomState): The random numbers of this rank.
+        own_sources (dict): ``{branch: boolean array (walkers, sources)}``: the sources that
+            lisatools has put back into the residual for this operator, see
+            :class:`~lisatools.globalfit.branchview.OwnResidual`. Empty elsewhere.
+        placement (RankPlacement): Where this process is: its rank, its walkers ``w0`` to
+            ``w1``, its GPUs, and how many ranks compute
+            (:func:`~lisatools.globalfit.communication.ranks.placement_here`). In one
+            process: one rank, which has all walkers.
+        fanout (WalkerFanout): How the ranks talk to each other, for :meth:`run_on_ranks`.
+            ``None`` in one process.
+    """
+
+    __slots__ = ()
+
+    def run_on_ranks(self, fn, payload_per_rank) -> list:
+        """Call ``fn(payload, model)`` on every rank that computes, and collect what it returns.
+
+        For an operator that shares out work of its own, see
+        :func:`~lisatools.globalfit.communication.fanout.run_on_ranks`.
+        """
+        from .communication.fanout import run_on_ranks
+
+        return run_on_ranks(self, fn, payload_per_rank)
 
 
 class GlobalFitEngine(EnsembleSampler):
@@ -1185,20 +1204,29 @@ class GlobalFitEngine(EnsembleSampler):
             this run (this rank's walker block under the multi-rank layout).
         *args: Forwarded to :class:`eryn.ensemble.EnsembleSampler`
             (``nwalkers, ndims, log_like_fn, priors``).
+        placement (RankPlacement, optional): Where this process is. Default ``None``: one
+            rank, which has all walkers.
+        fanout (WalkerFanout, optional): The run's fan-out; ``None`` in one process.
         **kwargs: Forwarded to :class:`eryn.ensemble.EnsembleSampler`.
     """
 
-    def __init__(self, analysis_container_arr: AnalysisContainerArray, *args, **kwargs):
+    def __init__(self, analysis_container_arr: AnalysisContainerArray, *args, placement=None, fanout=None,
+                 **kwargs):
         super().__init__(*args, **kwargs)
         self.analysis_container_arr = analysis_container_arr
+        if placement is None:
+            from .communication.ranks import placement_here
+
+            placement = placement_here(None, None, nwalkers=self.nwalkers,
+                                       gpus=getattr(analysis_container_arr, "gpus", None))
+        self.placement, self.fanout = placement, fanout
 
     def get_model(self):
         """Get the ``model`` object the moves receive (overrides eryn's ``Model``).
 
         Returns:
-            GlobalFitInfo: ``(analysis_container_arr, map_fn, random)`` with
-            ``map_fn`` the pool's ``map`` (builtin ``map`` without a pool) and
-            ``random`` the sampler's RNG.
+            GlobalFitInfo: with ``map_fn`` the pool's ``map`` (builtin ``map``
+            without a pool) and ``random`` the sampler's RNG.
         """
         if self.pool is not None:
             map_fn = self.pool.map
@@ -1209,5 +1237,7 @@ class GlobalFitEngine(EnsembleSampler):
             self.analysis_container_arr,
             map_fn,
             self._random,
+            placement=self.placement,
+            fanout=self.fanout,
         )
         return model

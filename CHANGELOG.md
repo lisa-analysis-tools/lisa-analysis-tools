@@ -45,8 +45,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `mcoughlin`)
 - JAX functions for orbits, response, transforms and noise: `lisatools.jax`.
 - The chunked-heterodyne likelihood in the wavelet domain in JAX, for any source that you write:
-  `lisatools.jax.wdm.chunked_het`. It agrees with the C++ code to 1e-12, and has the first and second
-  derivatives. For galactic binaries, use `GBWDMComputations(..., force_backend="jax")` of gbgpu with
+  `lisatools.jax.wdm.chunked_het`. It has the first and second derivatives too. The inner products of
+  galactic binaries agree with the C++ code to 1e-12. For them, use `GBWDMComputations(..., force_backend="jax")` of gbgpu with
   `get_ll_grad_wdm` and `hessian_wdm`, and for stellar-mass black hole binaries `SOBBHWDMComputations` of bbhx.
 - `lisatools_citations` prints the papers behind the parts you use, as BibTeX.
 - Orbits can take their frame, their start time and the step of their grid as arguments.
@@ -107,6 +107,14 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   ranks, the files and the memory, and runs each stage once in a temporary folder, with a check of the residuals
   after every operator. `fit.check(level="fast")` takes a second and needs neither data nor a GPU. For the staged run:
   `lisatools_globalfit --check`. (#179)
+- An operator can ask where it runs: `model.placement` in every call, and `ctx.placement` in `setup`, have the rank, its
+  walkers, its GPUs and the number of ranks that compute. They are the same on a laptop and on a cluster.
+  `aca.device_of(w)` is the GPU of walker `w`. (#181)
+- `model.run_on_ranks(fn, payloads)` shares out work of an operator that runs on the first rank (`on="head"`), for
+  example a large table: one payload for each rank, one result from each. An error on another rank is raised on the first,
+  with the number of the rank. (#181)
+- A package of your own can add a ready-made fit to the list of `erebor.get_stock_options()`, with an entry point of the
+  group `lisatools.stock`. (#181)
 - A page with every environment variable, its default and what it does. The list is
   `lisatools.utils.env_register`. A misspelt variable gives a warning that names the nearest ones, when the first fit
   is made. (#170)
@@ -168,6 +176,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   not load. (#113)
 - Noise curves on a Fourier grid no longer print warnings about a division by zero, also with the
   galactic foreground. (#152)
+- A fit with fixed noise no longer warns after every step of the black holes, EMRIs or stellar-mass
+  binaries that the log-likelihood should be positive. Without the term of the noise it is always
+  negative. (#77, `Majoburo`)
 - `snr`, `AnalysisContainer.snr` and `template_snr` warn if much of the SNR comes from below 0.1 mHz
   or from next to a multiple of 30 mHz, where the noise model goes to zero. The message gives the SNR
   without it. (#151)

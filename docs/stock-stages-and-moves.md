@@ -154,9 +154,11 @@ operator may change the branch with `branch_view`.
 | a constructed eryn move to `add_operator` | wrapped privately; note a constructed move often holds arrays/device state, so the fit may stop being picklable — prefer the name/subclass paths. |
 
 `ctx` is a `OperatorBuildContext(recipe, engine_info, curr, acs, priors, state,
-stock_operators, ntemps, nwalkers, layout, fanout, rank, state_local)`; the last
-four are the multi-rank context (filled from `curr`, all `None` in a
-single-process run). `debug` (`bool` or options dict) is applied
+stock_operators, ntemps, nwalkers, layout, fanout, rank, state_local, placement)`.
+`ctx.placement` says where this process is: its rank, its walkers, its GPUs. It is there in one process, too, and
+in every call as `model.placement`. `layout`, `fanout`, `rank` and `state_local` are for operators that talk
+between the ranks (filled from `curr`; `fanout` and `state_local` are `None` in a single-process run). See "Ranks
+and GPUs in an operator". `debug` (`bool` or options dict) is applied
 via `set_debug(...)` of the runtime operator at materialization and wins over the stage's.
 
 **`Stage(name, kind, operators, step_kwargs, combine_kwargs, debug)`**

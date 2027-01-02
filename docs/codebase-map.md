@@ -109,8 +109,11 @@ together, `residual=` of `add_operator` has them put back for the whole call (`O
 What a plug-in has to provide and may rely on is written in
 `globalfit/api.py` (Protocols, the rules in words, `CONTRACT_VERSION`), and `lisatools/testing.py` checks it
 (`check_signal_gen`, `check_branch`, `check_operator`; tests `tests/test_plugin_contract*.py`). A change of what
-operators receive or return is a change of that contract. `fit.add_block` adds a block of another package
-(`moves/externalblock.py`; what a block is: `globalfit/blocks.py`).
+operators receive or return is a change of that contract. Where an operator runs is in `ctx.placement` and
+`model.placement` (`RankPlacement`, made by `placement_here` in `communication/ranks.py`), and `model.run_on_ranks`
+shares out work from the head (`communication/fanout.py`). A package outside lisatools offers a ready-made fit with an
+entry point of the group `lisatools.stock`, which `StockRegistry` in `globalfit/stock/base.py` reads. `fit.add_block`
+adds a block of another package (`moves/externalblock.py`; what a block is: `globalfit/blocks.py`).
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`

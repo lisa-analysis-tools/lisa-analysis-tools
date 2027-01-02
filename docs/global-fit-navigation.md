@@ -248,7 +248,8 @@ the cadence knob also sets the adaptation cadence.
 `globalfit/run.py` (`GlobalFit.run_global_fit`, `prepare_main`,
 `setup_acs(rebuild_residuals=True)` rebuilds every residual from coords on
 resume, `_seed_rank_streams`), `globalfit/communication/` (`ranks.py`
-roles + `build_layout` + `prepare_rank`; `fanout.py`; `fakecomm.py` for
+roles + `build_layout` + `prepare_rank`, and `placement_here`, which operators get as
+`model.placement`; `fanout.py`, also `run_on_ranks`; `fakecomm.py` for
 tests; `rowfanout.py` for one-walker replicas). Everything about `np`,
 `NGPUS`, `GPUS_PER_RANK`, `RANKS_PER_GPU`, `GF_GPU_ROUTING`, per-rank log
 files and stdout prefixes is in [`global-fit-launch.md`](global-fit-launch.md);

@@ -29,6 +29,14 @@ spectrum is found all the same; single parameters should not be quoted (`GALFOR_
 `globalfit/stock/erebor/noise.py`).
 *To settle it:* a form with fewer parameters, or a prior that links `alpha`, `f_1` and `fk`.
 
+**Which of the two ways to the signal of a massive black hole binary is more accurate?**
+`USE_TDIONFLY` chooses between the response computed on a dense grid in time (the default) and the one
+computed at few points along the waveform. In a fit of August 2026 their log-likelihoods differed by 1
+to 10, always with the same sign (issue #77). That does not change where the chains go, but it can
+matter for a final posterior.
+*To settle it:* compare both with a reference on a much finer grid, as a mismatch and as a shift of the
+parameters in units of their widths.
+
 **Is the zero-crossing test right?**
 `new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` finds the samples where an
 amplitude has passed through zero. One case is left: on a curved envelope, two zeros less than 10 to
