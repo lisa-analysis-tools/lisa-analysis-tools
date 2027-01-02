@@ -24,13 +24,13 @@ CASES.update(
     face_on=dict(f0=3e-3, snr=20, days=360, cosi=0.95),
     face_on_loud=dict(f0=3e-3, snr=60, days=360, cosi=0.95),
     with_noise=dict(f0=3e-3, snr=20, days=360, noise_seed=5),
-    pair=dict(f0=3e-3, snr=20, days=360, offset=0.5),
+    pair=dict(f0=3e-3, snr=20, days=360, offset=0.6),
     hot=dict(f0=3e-3, snr=20, days=360, beta=0.1),
 )
 
 
 # ---- draws from the whole posterior, with temperatures ------------------------------------------------
-def tempered(problem, seed, chains=64, sweeps=3000, steps=8, floor=3.5):
+def tempered(problem, seed, chains=64, sweeps=2000, steps=8, floor=3.5):
     """Draws by parallel tempering from the injected binary: steps along the axes, and swaps.
 
     The reference for all other samplers, and their starting points. ``floor`` is the signal-to-noise
@@ -97,60 +97,54 @@ def tempered(problem, seed, chains=64, sweeps=3000, steps=8, floor=3.5):
     return chain[keep], problem.beta * like[keep] - chain[keep][..., amplitude].sum(axis=-1), np.asarray(betas)
 
 
-def covariance(chain):
-    """Covariance of the draws, angles about their circular mean."""
-    x = chain.reshape(-1, chain.shape[-1]).copy()
-    for i in range(x.shape[1]):
-        period = {3: np.pi, 5: np.pi / 2, 6: 2 * np.pi}.get(i % D)
-        if period:
-            middle = np.angle(np.exp(2j * np.pi / period * x[:, i]).mean()) * period / (2 * np.pi)
-            x[:, i] = (x[:, i] - middle + period / 2) % period
-    return np.cov(x.T)
-
-
 # ---- the comparison -----------------------------------------------------------------------------------
-def variants(name, problem, cov, quick):
-    """Name, sampler and options of every run. Steps are chosen so that each costs about the same."""
-    steps, slopes = (19200, 6400) if not quick else (640, 320)
+def variants(name, problem, quick):
+    """Name, sampler and options of every run."""
+    steps, slopes = (16000, 4800) if not quick else (640, 320)
+
+    def axis(scale, mirror=True, metric="fit", label="", **more):
+        return (f"axis {scale} {metric}" + (" mirror" if mirror else "") + label, "axis",
+                dict(rows=steps // 16, thin=16, scale=scale, mirror=mirror, metric=metric, **more))
+
+    def hmc(eps, leaps, mirror=True, metric="fit", **more):
+        return (f"hmc {eps} {leaps} {metric}" + (" mirror" if mirror else ""), "hmc",
+                dict(rows=slopes // leaps, eps=eps, leaps=leaps, mirror=mirror, metric=metric, **more))
+
+    def nuts(eps, metric="fit"):
+        return f"nuts {eps} {metric} mirror", "nuts", dict(rows=slopes // 10, eps=eps, mirror=True, metric=metric, depth=5)
+
     if problem.S == 2:
         for metric in ("fit", "joint"):
-            for scale in (1.0, 2.4):
-                yield f"axis {scale} {metric}", "axis", dict(rows=2 * steps // 16, thin=16, scale=scale, metric=metric,
-                                                            mirror=scale > 1)
-            for eps, leaps in ((0.6, 3), (0.6, 5), (0.9, 3)):
-                yield f"hmc {eps} {leaps} {metric}", "hmc", dict(rows=slopes // leaps, eps=eps, leaps=leaps,
-                                                                metric=metric, mirror=True)
+            yield from (axis(1.0, False, metric), axis(2.4, True, metric), hmc(0.15, 8, True, metric),
+                        hmc(0.25, 5, True, metric), hmc(0.25, 10, True, metric), hmc(0.4, 5, True, metric))
         return
-    for scale, mirror in ((1.0, False), (1.0, True), (1.7, True), (2.4, True), (3.4, True), (2.4, False)):
-        yield (f"axis {scale}" + (" mirror" if mirror else ""), "axis",
-               dict(rows=steps // 16, thin=16, scale=scale, mirror=mirror))
-    yield "joint 0.84 mirror", "joint", dict(rows=steps // 16, thin=16, scale=0.84, mirror=True)
-    for scale in (1.0, 1.3):
-        yield f"independent {scale}", "independent", dict(rows=steps // 8, thin=8, scale=scale, mirror=True)
-    for eps in (0.7, 1.0, 1.3):
-        yield f"mala {eps} mirror", "mala", dict(rows=slopes // 4, thin=4, eps=eps, mirror=True)
-    yield "mala 1.0", "mala", dict(rows=slopes // 4, thin=4, eps=1.0)
-    for eps, leaps in ((0.25, 5), (0.25, 10), (0.4, 3), (0.4, 5), (0.4, 8), (0.6, 2), (0.6, 3), (0.6, 5), (0.8, 2), (0.8, 3),
-                       (1.0, 2), (1.0, 3)):
-        yield f"hmc {eps} {leaps} mirror", "hmc", dict(rows=slopes // leaps, eps=eps, leaps=leaps, mirror=True)
-    yield "hmc 0.4 5", "hmc", dict(rows=slopes // 5, eps=0.4, leaps=5)
-    for metric in ("sky", "four", "hessian", "covariance"):
-        given = cov if metric == "covariance" else metric
-        yield f"axis 2.4 mirror {metric}", "axis", dict(rows=steps // 16, thin=16, scale=2.4, mirror=True, metric=given)
-        yield f"hmc 0.4 5 mirror {metric}", "hmc", dict(rows=slopes // 5, eps=0.4, leaps=5, mirror=True, metric=given)
+    yield from (axis(1.0, False), axis(1.0), axis(1.7), axis(2.4), axis(3.4), axis(2.4, False))
+    yield "joint 0.84 fit mirror", "joint", dict(rows=steps // 16, thin=16, scale=0.84, mirror=True)
+    yield "independent 1.0 fit mirror", "independent", dict(rows=steps // 8, thin=8, scale=1.0, mirror=True)
+    for eps, mirror in ((0.7, True), (1.0, True), (1.0, False)):
+        yield (f"mala {eps} fit" + (" mirror" if mirror else ""), "mala",
+               dict(rows=slopes // 4, thin=4, eps=eps, mirror=mirror))
+    for eps, leaps in ((0.25, 8), (0.4, 3), (0.4, 5), (0.4, 8), (0.6, 2), (0.6, 3), (0.6, 5), (0.8, 2), (0.8, 3), (1.0, 2)):
+        yield hmc(eps, leaps)
+    yield hmc(0.4, 5, False)
+    yield from (axis(2.4, True, "sky"), hmc(0.4, 5, True, "sky"), axis(2.4, True, "hessian"), hmc(0.4, 5, True, "hessian"))
+    yield axis(2.4, True, "four")
+    for eps, leaps in ((0.4, 5), (0.6, 3), (0.6, 5), (0.8, 3)):
+        yield hmc(eps, leaps, True, "four")
+    yield from (axis(2.4, True, "all"), hmc(0.4, 5, True, "all"), hmc(0.6, 3, True, "all"))
     if problem.beta != 1:
-        yield "axis 1.0 cold table", "axis", dict(rows=steps // 16, thin=16, scale=1.0, tempered=False)
-        yield "axis 2.4 cold table", "axis", dict(rows=steps // 16, thin=16, scale=2.4, mirror=True, tempered=False)
-    for eps, mirror in ((0.4, True), (0.7, True), (0.4, False)):
-        yield (f"nuts {eps}" + (" mirror" if mirror else ""), "nuts",
-               dict(rows=slopes // 6, eps=eps, mirror=mirror))
+        yield from (axis(1.0, False, label=", cold table", tempered=False), axis(2.4, label=", cold table", tempered=False))
+    yield from (nuts(0.4), nuts(0.6), nuts(0.6, "four"))
 
 
 def case(name, quick=False, chains=64):
     clock = time.time()
     problem = Problem(**CASES[name])
     out = dict(case=CASES[name], chains=chains, nodes=problem.K)
-    chain, log, betas = tempered(problem, 1, chains, 3000 if not quick else 60)
+    chain, log, betas = tempered(problem, 1, chains, 2000 if not quick else 60)
+    if problem.S == 2:                          # the two binaries can change their names: the lower frequency first
+        two = chain.reshape(*chain.shape[:2], 2, D)
+        chain = np.where((two[:, :, 0, 1] < two[:, :, 1, 1])[..., None, None], two, two[:, :, ::-1]).reshape(chain.shape)
     x, names = quantities(chain, log)
     draws = effective(x)
     out["reference"] = dict(names=names, draws=draws.tolist(), mean=x.mean(axis=(0, 1)).tolist(),
@@ -165,13 +159,11 @@ def case(name, quick=False, chains=64):
         pick = np.random.default_rng(3).choice(len(flat), 64, replace=False)
         out["against_cpp"] = problem.compare(flat[pick])
         print("against C++", out["against_cpp"], flush=True)
-    cov = covariance(chain)
     out["information_at_truth"] = np.asarray(problem.information(jnp.asarray(middle))).tolist()
-    out["covariance"] = cov.tolist()
     OUT.mkdir(exist_ok=True)
     np.savez_compressed(OUT / f"{name}.npz", draws=flat[:: max(1, len(flat) // 4000)], truth=middle)
     start, out["runs"] = chain[-1], {}
-    for i, (label, method, options) in enumerate(variants(name, problem, cov, quick)):
+    for i, (label, method, options) in enumerate(variants(name, problem, quick)):
         begin = time.time()
         if method == "nuts":
             result = run_nuts(problem, start, 100 + i, **options)
@@ -259,8 +251,8 @@ def exact(quick=False, chains=64):
     """Recovery of the prior without a likelihood, and not finite gradients."""
     from scipy.stats import kstest
     out = {"prior": {}}
-    rows = 1500 if not quick else 40
-    for name in ("f3_snr20_d360", "f8_snr20_d360"):
+    rows = 600 if not quick else 40
+    for name in ("f3_snr20_d90", "f8_snr20_d90"):
         problem = Problem(**CASES[name])
         rng = np.random.default_rng(2)
         # draws from the prior: uniform in the box, and exponential in ln(A)
@@ -292,7 +284,7 @@ def exact(quick=False, chains=64):
             # the information matrix of the likelihood shapes the steps, the density is the prior alone
             runs[f"axis 1.0, every 25 steps, {tag}"] = check(run(problem, "axis", start, 5, 4 * rows, thin=25, renew=25, scale=1.0, **common))
             runs[f"mala 1.0, every step, {tag}"] = check(run(problem, "mala", start, 5, 4 * rows, thin=8, renew=8, eps=1.0, **common)
-                                                         if not own else run(problem, "mala", start, 5, 32 * rows, thin=1, renew=1, eps=1.0, **common))
+                                                         if not own else run(problem, "mala", start, 5, 8 * rows, renew=1, eps=1.0, **common))
             runs[f"hmc 0.6 3, every path, {tag}"] = check(run(problem, "hmc", start, 5, 8 * rows, renew=3, eps=0.6, leaps=3, **common))
             runs[f"nuts 0.6, every path, {tag}"] = check(run_nuts(problem, start, 5, rows, 0.6, renew=1 if not own else 50, depth=5, **common))
         runs["hmc 0.6 3, no mirror, partner"] = check(run(problem, "hmc", start, 5, 8 * rows, renew=3, eps=0.6, leaps=3, flat=True))
@@ -303,7 +295,7 @@ def exact(quick=False, chains=64):
 
     # entries of the gradient that are not finite, in part of the posterior
     problem = Problem(**CASES["f3_snr20_d360"])
-    chain, log, _ = tempered(problem, 1, chains, 3000 if not quick else 60)
+    chain, log, _ = tempered(problem, 1, chains, 2000 if not quick else 60)
     x, names = quantities(chain, log)
     error = x.std(axis=(0, 1)) / np.sqrt(effective(x))
     spoil = {"as it is": None,
@@ -321,8 +313,8 @@ def exact(quick=False, chains=64):
     (OUT / "exact.json").write_text(json.dumps(out))
 
 
-def importance(name="f3_snr20_d360", number=40000):
-    """The posterior of the C++ likelihood by importance sampling, against the chains of the heterodyne."""
+def importance(name="f3_snr20_d360", number=30000):
+    """The posterior of ``GBWDMComputations`` by importance sampling, against the chains of the heterodyne."""
     problem = Problem(**CASES[name])
     chain, log, _ = tempered(problem, 1)
     x, names = quantities(chain, log)
@@ -339,8 +331,10 @@ def importance(name="f3_snr20_d360", number=40000):
     log_q = np.logaddexp.reduce(-0.5 * (nu + D) * np.log1p(np.sum(r**2, axis=-1) / nu), axis=1)
     inside = np.all((z >= problem.lo) & (z <= problem.hi), axis=1)
     log_p = np.full(number, -np.inf)
-    log_p[inside] = np.asarray(problem.comps["cpu"].get_ll_wdm(
-        problem.physical(z[inside], np.zeros(inside.sum(), dtype=int)), problem.holder)) - z[inside, 0]
+    comp, rows = problem.comps["jax"], problem.physical(z[inside], np.zeros(inside.sum(), dtype=int))
+    holder = comp._as_wdm_holder(problem.holder)
+    log_p[inside] = np.concatenate([np.array(comp.get_ll_wdm(rows[i:i + 64], holder))
+                                    for i in range(0, len(rows), 64)]) - z[inside, 0]
     w = np.exp(log_p - log_q - np.max(log_p - log_q))
     draws = w.sum() ** 2 / (w**2).sum()
     means, errors = [], []

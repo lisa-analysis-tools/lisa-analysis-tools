@@ -1,1 +1,11 @@
-[{"name": "first", "lines": "cost; case f3_snr20_d360 --quick; exact --quick"}]
+[
+  {"name": "cost", "lines": "cost"},
+  {"name": "exact", "lines": "exact; importance f3_snr20_d360; importance f3_snr8_d360"},
+  {"name": "quarter-year-1", "lines": "case f1_snr8_d90 f1_snr20_d90; case f1_snr60_d90 f3_snr8_d90; case f3_snr20_d90 f3_snr60_d90"},
+  {"name": "quarter-year-2", "lines": "case f8_snr8_d90; case f8_snr20_d90; case f8_snr60_d90"},
+  {"name": "year-1-mHz", "lines": "case f1_snr8_d360; case f1_snr20_d360; case f1_snr60_d360"},
+  {"name": "year-3-mHz", "lines": "case f3_snr8_d360; case f3_snr20_d360; case f3_snr60_d360"},
+  {"name": "year-8-mHz", "lines": "case f8_snr8_d360; case f8_snr20_d360; case f8_snr60_d360"},
+  {"name": "special-1", "lines": "case face_on; case face_on_loud; case with_noise"},
+  {"name": "special-2", "lines": "case pair; case hot"}
+]

@@ -101,7 +101,7 @@ class Problem:
         self.fgr = fdot_gr(f0) * self.T**2
         first = [0.0, 0.0, self.fgr, 1.3, cosi, 0.6, 2.0, 0.45]
         self.truth = np.array([first] if offset is None else
-                              [first, [0.0, offset, self.fgr, 4.0, -0.35, 1.4, 2.5, 0.2]])
+                              [first, [0.0, offset, self.fgr, 3.4, 0.3, 0.9, 2.0, 0.45]])
         self.S = len(self.truth)
         self.size = np.full(self.S, 1e-22)
         snrs = np.broadcast_to(np.asarray(snr, dtype=float), (self.S,))
@@ -122,7 +122,7 @@ class Problem:
         self.data = data
         self.holder = AnalysisContainer(WDMSignal(data.copy(), self.grid), XYZ2SensitivityMatrix(self.grid))
 
-        self.K = 32 if days <= 100 else 96
+        self.K = 16 if days <= 100 else 40        # 96 per year changes the log-likelihood by 1e-3
         self._nodes()
         self._fold()
         self._functions()
@@ -383,13 +383,13 @@ def steps_of_the_fit(problem, matrix, z, sky=False, cap=10.0, beta=1.0):
     return scale[:, None] * vectors * sigma
 
 
-def joint_steps(problem, matrix, sky=False, beta=1.0):
+def joint_steps(problem, matrix, sky=False, beta=1.0, cap=10.0):
     """A table for any number of coordinates, from the matrix in units of its own diagonal."""
     total = beta * matrix + jnp.diag(jnp.asarray(problem.prior_information)
                                      + (jnp.asarray(problem.sky_information) if sky else 0.0))
     unit = 1.0 / jnp.sqrt(jnp.diag(total))
     values, vectors = jnp.linalg.eigh(total * unit[:, None] * unit[None, :])
-    return unit[:, None] * vectors / jnp.sqrt(jnp.maximum(jnp.abs(values), 1e-10))
+    return unit[:, None] * vectors * jnp.minimum(1.0 / jnp.sqrt(jnp.maximum(jnp.abs(values), 1e-10)), cap)
 
 
 make = functools.lru_cache(maxsize=None)(Problem)

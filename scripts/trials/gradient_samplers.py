@@ -22,8 +22,8 @@ from gradient_problem import D, TWO_PI, joint_steps, steps_of_the_fit
 def table_function(problem, metric, tempered=True):
     """The tables ``T`` at points ``(number, n)``.
 
-    ``metric``: ``fit``; ``sky``, with the prior of the sky in it too; ``four``, the same from the mean of
-    the matrices of four partners; ``hessian``; ``joint`` for two binaries; or a fixed covariance.
+    ``metric``: ``fit``; ``sky``, with the prior of the sky in it too; ``four`` and ``all``, the same from
+    the mean of the matrices of four partners, and of all; ``hessian``; ``joint`` for two binaries.
     """
     beta = problem.beta if tempered else 1.0
     n = problem.S * D
@@ -36,14 +36,12 @@ def table_function(problem, metric, tempered=True):
         return out
 
     def table(z):
-        if not isinstance(metric, str):
-            return jnp.asarray(np.linalg.cholesky(np.asarray(metric)))
         if metric == "fit":
             return blocks(problem.information(z), z)
         if metric == "sky":
             return blocks(problem.information(z), z, sky=True)
         if metric == "joint":
-            return joint_steps(problem, problem.information(z), beta=beta)
+            return joint_steps(problem, problem.information(z), sky=True, beta=beta)
         if metric == "hessian":                 # |-H| as hessian_wdm(psd_fix=True) makes it, plus the priors
             H = -jax.hessian(problem.log_like)(z)
             unit = jnp.sqrt(jnp.abs(jnp.diag(H)))
@@ -52,12 +50,13 @@ def table_function(problem, metric, tempered=True):
                                sky=True, beta=beta)
         raise ValueError(metric)
 
-    if not (isinstance(metric, str) and metric == "four"):
+    if metric not in ("four", "all"):
         return jax.vmap(table)
 
-    def average(z):                             # the mean of the matrices of four partners
+    def average(z):
         matrices = jax.vmap(problem.information)(z)
-        mean = sum(jnp.roll(matrices, i, axis=0) for i in range(4)) / 4
+        number = 4 if metric == "four" else len(z)
+        mean = sum(jnp.roll(matrices, i, axis=0) for i in range(number)) / number
         return jax.vmap(lambda m, z: steps_of_the_fit(problem, m, z, sky=True, beta=beta))(mean, z)
     return average
 
