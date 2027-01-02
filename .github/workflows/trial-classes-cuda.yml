@@ -1,0 +1,78 @@
+# A trial, not for merging: builds the packages with the branches device-classes with nvcc, for the architectures of the
+# wheels, and imports the modules. Nothing is published.
+name: Trial, CUDA builds of device-classes
+on:
+  push:
+    branches: [trial-classes-cuda]
+permissions:
+  contents: read
+concurrency:
+  group: trial-classes-cuda
+  cancel-in-progress: true
+jobs:
+  cuda:
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda:
+          - { major: 12, minor: 4, arch: "70;75;80;86;90" }
+          - { major: 13, minor: 0, arch: "75;80;86;90" }
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+      SETUPTOOLS_SCM_PRETEND_VERSION: 2.0.0.dev0
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
+      - name: Sources
+        run: |
+          set -euo pipefail
+          U=https://github.com/lisa-analysis-tools; mkdir -p /w; cd /w
+          get() { for i in 1 2 3; do git clone -q -b $2 $U/$1.git $3 && return; sleep 15; done; exit 1; }
+          get GPUBackendTools batch-2 gbt; get lisa-analysis-tools device-classes lat; get GBGPU device-classes gbgpu
+          get BBHx batch-2 bbhx; get Eryn batch-2 eryn
+          for r in gbt lat gbgpu bbhx; do echo "$r $(git -C $r log -1 --format='%h %s')"; done
+      - name: Build the packages as the wheels are built
+        run: |
+          set -euo pipefail
+          cd /w; /opt/python/cp312-cp312/bin/python -m venv env; source env/bin/activate
+          export PIP_CONSTRAINT=/w/lat/constraints/sprint.txt
+          pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants pyyaml requests scipy \
+            jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
+          # the CPU packages with the compiler of the image: the CUDA builds read headers and sources from them
+          for x in "gbt GBT" "lat LISATOOLS" "bbhx BBHX" "gbgpu GBGPU"; do
+            set -- $x
+            pip install --no-build-isolation --no-deps ./$1 -C cmake.define.$2_WITH_GPU=OFF -C cmake.define.GBT_LAPACKE_FETCH=ON > cpu_$1.log 2>&1 || { tail -30 cpu_$1.log; exit 1; }
+          done
+          export PATH=$CUDA/bin:$PATH CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+          export CUDAHOSTCXX=$CXX CUDACXX=$CUDA/bin/nvcc CUDAFLAGS="--threads 2"
+          for x in "gbt GBT" "lat LISATOOLS" "bbhx BBHX" "gbgpu GBGPU"; do
+            set -- $x; t=$SECONDS; rm -rf $1/build
+            pip wheel -v --no-build-isolation --no-deps -w wheels ./$1 -C cmake.define.$2_WITH_GPU=ONLY -C cmake.define.$2_CUDA_ARCH="${{ matrix.cuda.arch }}" \
+              > $1.log 2>&1 || { grep -iE "error|regcount" $1.log | head -20; tail -30 $1.log; exit 1; }
+            echo "$1 for CUDA ${{ matrix.cuda.major }}: built in $((SECONDS - t)) s"
+          done
+          mkdir plug; for w in wheels/*.whl; do python -m zipfile -e $w plug; done
+          find plug -name "*.so" | xargs ls -la
+      - name: Do the modules load
+        run: |
+          cd /w; source env/bin/activate; export LD_LIBRARY_PATH=$CUDA/lib64
+          for so in $(find plug -name "*.so" -path "*cuda*"); do
+            python - "$so" <<'EOF'
+          import importlib.util, os, sys
+          p = sys.argv[1]; n = os.path.basename(p).split(".")[0]
+          try:
+              m = importlib.util.module_from_spec(importlib.util.spec_from_file_location(n, p)); m.__spec__.loader.exec_module(m)
+              print("loads:", p,)
+          except Exception as e:
+              print("DOES NOT LOAD:", p, repr(e)[:300])
+          EOF
+          done
