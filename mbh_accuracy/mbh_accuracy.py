@@ -15,7 +15,7 @@ import time
 from types import SimpleNamespace
 
 import numpy as np
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, make_interp_spline
 
 DAY = 86400.0
 C_SI = 299792458.0
@@ -44,13 +44,27 @@ def log(*args):
 
 # ---------------------------------------------------------------- the reference
 class Tables:
-    """Positions and light travel times: cubic splines through the rows of the orbit file."""
+    """Positions and light travel times: cubic splines through the rows of the orbit file.
+
+    Times count from ``zero``. Near it, 1e-16 of a time is nothing; of 1e7 seconds it is 2e-9 s.
+    ``step``: read the splines every ``step`` seconds and go straight in between, as the library
+    does with 50 s.
+    """
 
     LINKS = [12, 23, 31, 13, 32, 21]
 
-    def __init__(self, orbits):
-        t = orbits.t_base
+    def __init__(self, orbits, zero, step=None):
+        t = orbits.t_base - zero
         x, ltt = orbits.x_base, orbits.ltt_base
+        if step is not None:
+            first = np.ceil((-1.2e7 - t[0]) / step) * step + t[0]
+            fine = np.arange(max(first, t[0]), 1.8e7, step)
+            x = CubicSpline(t, x)(fine)
+            ltt = CubicSpline(t, ltt)(fine)
+            self._pos = {sc: make_interp_spline(fine, x[:, sc - 1], k=1) for sc in (1, 2, 3)}
+            self._ltt = make_interp_spline(fine, ltt, k=1)
+            self._one = {link: make_interp_spline(fine, ltt[:, i], k=1) for i, link in enumerate(self.LINKS)}
+            return
         self._pos = {sc: CubicSpline(t, x[:, sc - 1]) for sc in (1, 2, 3)}
         self._ltt = CubicSpline(t, ltt)
         self._one = {link: CubicSpline(t, ltt[:, i]) for i, link in enumerate(self.LINKS)}
@@ -94,9 +108,9 @@ class Reference:
 
     BLOCK = 2 ** 14
 
-    def __init__(self, row, tables, t_epoch, duration, nested=False):
+    def __init__(self, row, tables, duration, nested=False):
+        """``tables``: with the merger as their zero of time."""
         self.row, self.tables, self.nested = np.asarray(row, dtype=float), tables, nested
-        self.t_merge = t_epoch + self.row[10]
         self.duration = float(duration)
         self._setup()
 
@@ -145,7 +159,7 @@ class Reference:
                 n /= np.sqrt(np.sum(n * n, axis=1))[:, None]
                 scale = sign / (1.0 - n @ k)
                 un, vn = n @ u, n @ v
-                tau += [t_em - x_em @ k / C_SI - self.t_merge, t_rec - x_rec @ k / C_SI - self.t_merge]
+                tau += [t_em - x_em @ k / C_SI, t_rec - x_rec @ k / C_SI]
                 weights.append((0.5 * (un ** 2 - vn ** 2) * scale, un * vn * scale))
         plus, cross = (a.reshape(48, 2, t.size) for a in self.strain(np.concatenate(tau)))
         out = np.zeros((3, t.size))
@@ -154,11 +168,12 @@ class Reference:
         return out
 
     def __call__(self, t):
-        t = np.asarray(t, dtype=float)
+        """X, Y, Z at the times ``t``, in seconds after T0."""
+        t = np.asarray(t, dtype=float) - self.row[10]
         out = np.zeros((3, t.size))
         for lo in range(0, t.size, self.BLOCK):
             part = t[lo:lo + self.BLOCK]
-            if part[0] > self.t_merge + 500.0 * self.M_sec + 700.0:
+            if part[0] > 500.0 * self.M_sec + 700.0:
                 break
             full = part if part.size == self.BLOCK else np.concatenate(
                 [part, part[-1] + np.arange(1, self.BLOCK - part.size + 1)])
@@ -170,25 +185,25 @@ class Reference:
 class Grid:
     """The grid of the ready-made fits: pixels of one hour, 0.25 to 25 mHz, 20 pixels cut at each end."""
 
-    def __init__(self, dt, days, orbits, tables, kind):
+    def __init__(self, dt, days, orbits, tables, merger, kind):
         from lisatools.detector import scirdv1
         from lisatools.domains import TDSettings, WDMSettings
         from lisatools.sensitivity import (CompositeSensitivityMatrix, UnequalArmInstrumentNoise,
                                            XYZ2SensitivityMatrix)
 
         self.dt, self.Nf, self.Nt = float(dt), int(round(3600 / dt)), int(round(days * 24))
-        self.N, self.orbits, self.tables = self.Nf * self.Nt, orbits, tables
+        self.N, self.orbits = self.Nf * self.Nt, orbits
         self.Tobs = self.N * self.dt
         self.wdm = WDMSettings(self.Nf, self.Nt, self.dt, min_freq=2.5e-4, max_freq=2.5e-2,
                                min_time=20 * 3600.0, max_time=(self.Nt - 20) * 3600.0,
                                force_backend="cpu")
         self.td = TDSettings(self.N, self.dt, t0=T0, force_backend="cpu")
-        self.t = T0 + np.arange(self.N) * self.dt
+        self.t = np.arange(self.N) * self.dt           # s after T0
         if kind == "equal":
             self.noise = XYZ2SensitivityMatrix(self.wdm, model="scirdv1")
         else:
-            mid = T0 + np.linspace(0, self.Tobs, 50)
-            ltts = np.array([tables.ltt(link, mid).mean() for link in Tables.LINKS])
+            days = np.linspace(0, self.Tobs, 50) - merger
+            ltts = np.array([tables.ltt(link, days).mean() for link in Tables.LINKS])
             self.noise = CompositeSensitivityMatrix(
                 self.wdm, [UnequalArmInstrumentNoise(ltts=ltts, model=scirdv1)])
         inv = np.moveaxis(np.real(np.asarray(self.noise.invC)), (0, 1), (-2, -1))
@@ -284,7 +299,7 @@ def b_variant(grid, row, **kwargs):
         dt=grid.dt, t_start=T0, dur_s=span, tdi_config=TDIConfig("2nd generation", force_backend="cpu"),
         orbits=grid.orbits, waveform_duration=span, force_backend="cpu", **kwargs)
     m1, m2, s1, s2, dist, phi, inc, psi, lon, lat, t = [float(v) for v in row]
-    out = np.asarray(gen(m1, m2, s1, s2, dist, phi, inc, lon, lat, psi, t, upsample_t_arr=grid.t, combine=True))
+    out = np.asarray(gen(m1, m2, s1, s2, dist, phi, inc, lon, lat, psi, t, upsample_t_arr=T0 + grid.t, combine=True))
     wrappers._MBH_TDIONFLY_GEN_CACHE.clear()
     return out
 
@@ -376,7 +391,7 @@ def aliasing(grid, ref_gen, row):
     """Samples of a signal without a low-pass filter, minus a filtered signal: three hours around the merger."""
     n, fine = int(round(4 * 3600 / grid.dt)), 16
     i0 = int(round(row[10] / grid.dt)) - 3 * n // 4
-    t = T0 + i0 * grid.dt + np.arange(n * fine) * grid.dt / fine
+    t = i0 * grid.dt + np.arange(n * fine) * grid.dt / fine
     h = ref_gen(t)
     x = np.arange(n * fine) / (n * fine)
     h = h * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)
@@ -394,23 +409,23 @@ def run(args):
     if args.merger is not None:
         day = args.merger
     orbits = {"esa": ESAOrbits, "equal": EqualArmlengthOrbits}[args.orbits](force_backend="cpu")
-    tables = Tables(orbits)
     tm = day * DAY + 1234.567
-    lon = (tables.longitude(T0 + tm) + dlon) % (2 * np.pi)
+    tables = Tables(orbits, T0 + tm)
+    lon = (tables.longitude(0.0) + dlon) % (2 * np.pi)
     x0 = np.array([np.log(M), q, s1, s2, np.log(dist * 1e3), phi, np.cos(inc), psi, lon, np.sin(lat), tm])
     row = to_row(x0)
     k = -np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
-    centre = np.mean([tables.pos(sc, T0 + tm) for sc in (1, 2, 3)], axis=0)
+    centre = np.mean([tables.pos(sc, 0.0) for sc in (1, 2, 3)], axis=0)
     res = dict(source=args.source, orbits=args.orbits, days=args.days, row=[float(v) for v in row],
                arrival=float(centre @ k / C_SI), commits=args.note, steps={})
     log(args.source, args.orbits, "row", row, "arrives at LISA", round(res["arrival"], 1), "s after the merger time")
 
     D5 = None
     for dt in args.dt:
-        grid = Grid(dt, args.days, orbits, tables, args.orbits)
+        grid = Grid(dt, args.days, orbits, tables, tm, args.orbits)
         log(f"== dt = {dt}: {grid.N} samples, active pixels {grid.wdm.basis_shape_active}")
         out = res["steps"][str(dt)] = {}
-        gen = Reference(row, tables, T0, grid.Tobs + MARGIN)
+        gen = Reference(row, tables, grid.Tobs + MARGIN)
         t1 = time.time()
         ref_td = gen(grid.t)
         ref = grid.white(grid.pixels(ref_td))
@@ -449,12 +464,13 @@ def run(args):
         add("A window", grid.white(h))
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")
-        np.save(f"b_{dt}.npy", h[:, ::1][:, max(0, int((tm - 4000) / dt)):int((tm + 4000) / dt)])
         add("B", grid.white(grid.pixels(h)))
 
         # the reference itself
-        nested = Reference(row, tables, T0, grid.Tobs + MARGIN, nested=True)
-        add("reference, nested delays", grid.white(grid.pixels(nested(grid.t))))
+        nested = Reference(row, tables, grid.Tobs + MARGIN, nested=True)
+        add("ref nested delays", grid.white(grid.pixels(nested(grid.t))))
+        linear = Reference(row, Tables(orbits, T0 + tm, step=50.0), grid.Tobs + MARGIN)
+        add("ref orbits as library", grid.white(grid.pixels(linear(grid.t))))
         for finer, order in args.check:
             add(f"A dt/{finer}, order {order}", grid.white(grid.pixels(
                 a_time(grid, row, order=order, finer=finer, duration=max(90 * DAY, grid.Tobs + MARGIN)))))

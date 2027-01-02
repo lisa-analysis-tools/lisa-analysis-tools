@@ -1,3 +1,4 @@
 [
- {"name": "tiny", "run": "python ../code/mbh_accuracy/mbh_accuracy.py --source 1p5e6 --orbits esa --days 6 --merger 4 --dt 5 --no-shift --check 4:20 --out tiny.json"}
+ {"name": "tiny", "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits esa --days 6 --merger 4 --dt 5 --no-shift --check 2:8 4:20 8:20 --orders 12 20 30 --scales 12 24 96 192 --out tiny.json"},
+ {"name": "tiny5", "run": "python $CODE/mbh_accuracy.py --source 1e5early --orbits esa --days 6 --merger 4 --dt 5 2.5 --no-shift --check 4:20 8:20 --orders 12 20 30 --scales 96 --out tiny5.json && python $CODE/mbh_accuracy.py --source 1e5late --orbits esa --days 6 --merger 4 --dt 5 2.5 --no-shift --check 4:20 8:20 --orders 12 20 30 --scales 96 --out tiny5l.json"}
 ]
