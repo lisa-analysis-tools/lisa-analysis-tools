@@ -133,7 +133,7 @@ def _mixer(root, *, build_seed=101, tag=recipe._WARM_SEED_TAG_SEARCH,
 # ---------------------------------------------------------------------------
 class SettingsKnobTest(unittest.TestCase):
     FIELDS = {
-        "warm_self": ("GB_WARM_SELF", False, "1", True),
+        "warm_self": ("GB_WARM_SELF", True, "0", False),
         # 2026-10-14 ruling: every iteration in gb_search_2 (was 5)
         "warm_self_every_search": ("GB_WARM_SELF_EVERY_SEARCH", 1, "7", 7),
         # 2026-10-15 ruling: PE every 25 iterations (was 150)
@@ -158,8 +158,8 @@ class SettingsKnobTest(unittest.TestCase):
                 os.environ[env] = raw
                 self.assertEqual(fields[name].default_factory(), parsed, name)
 
-    def test_off_by_default_means_no_mixer(self):
-        """``GB_WARM_SELF`` unset -> the warm move holds its ORIGINAL container."""
+    def test_off_means_no_mixer(self):
+        """``GB_WARM_SELF=0`` -> the warm move holds its ORIGINAL container."""
         cont = object()
         out = recipe._warm_self_wrap(
             cont, gb_info=SimpleNamespace(warm_self=False),
@@ -963,8 +963,8 @@ class MakeHookTest(unittest.TestCase):
 
     def test_off_and_on(self):
         self.assertIsNone(sr.make_warm_self_hook(self._curr(warm_self=False)))
-        with mock.patch.dict(os.environ, {"GB_WARM_START_COMPONENTS": ""}), \
-                self.assertLogs(sr.logger, level=logging.WARNING):
+        env = {"GB_WARM_SELF": "1", "GB_WARM_START_COMPONENTS": ""}  # asked for, and not possible
+        with mock.patch.dict(os.environ, env), self.assertLogs(sr.logger, level=logging.WARNING):
             self.assertIsNone(sr.make_warm_self_hook(
                 self._curr(warm_start_components="")))
         h = sr.make_warm_self_hook(self._curr())

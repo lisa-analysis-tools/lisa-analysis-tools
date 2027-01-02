@@ -18,7 +18,7 @@ The recipe, unchanged:
      ``cold_keep``), writing ``<store>_extract.h5``;
   2. take every file in the run dir EXCEPT the full h5 stores, backups,
      dissect dumps, rendered diagnostics, the fstat grid payloads, the
-     midit checkpoint, and any prior archive;
+     mid-iteration checkpoint of an older version, and any prior archive;
   3. above ``log_cap_mb`` replace the DEBUG run log with a grep-filtered
      full-history file plus a raw tail (it grows ~0.5 MB/iteration and is
      the one file that outgrows the budget);
@@ -69,7 +69,7 @@ LOG_KEEP_PATTERN = (
     r"\[GB_TEMPER_CHECK|\[GB_CAP|\[GB_ORTHO|\[stageB\]|epoch .* done in|"
     r"\[FSTAT_CTR|\[GB_TIMING|\[GB_BAND_SHUTOFF|\[GB_BAND_REVIVE|"
     r"\[V8-NOISE|\[COARSE_AUDIT|\[GB_TRUST|\[GB_VERT|\[unequal-arm|"
-    r"\[galfor-modulation|\[LADDER|\[MIDIT_CKPT|WARNING|ERROR|CRITICAL|"
+    r"\[galfor-modulation|\[LADDER|WARNING|ERROR|CRITICAL|"
     r"Traceback|ll AUDIT|DELTA-vs-DELTA|sig-het engine resolved|"
     r"\[GB_SWEEP|\[LOGMIRROR|\[GB_REPLACE"
 )

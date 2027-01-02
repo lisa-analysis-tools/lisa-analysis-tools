@@ -40,6 +40,7 @@ from lisatools.sampling.fstat_proposal import (
     pe_extrinsic_rvs,
     stacked_in_cell_mode,
 )
+from lisatools.sampling.gb_two_groups import TwoGroupPrior
 
 TOBS = 7.776e6
 BIN = 1e3 / TOBS                                      # mHz
@@ -49,7 +50,7 @@ FLOOR = ([0.001, 1.0, 0.001, 0.0, -1.0, 0.0, 0.0, -1.0, -5.0],
 
 #: the classes with ``rvs`` and ``logpdf`` in the package and where they are checked
 HERE = {
-    "F0McGMMSampling", "GalaxySkyDistPrior", "GalaxyPrior3D",                             # priors
+    "F0McGMMSampling", "TwoGroupPrior", "GalaxySkyDistPrior", "GalaxyPrior3D",            # priors
     "FStatProposal4D", "StackedFStatProposal4D", "GroupedStackedFStatProposal",           # F-statistic
     "CombIntrinsicProposal", "MixtureProposal", "UniformFloorMixture", "FdotAxisBirth",
     "RatioTightenedBirth",
@@ -64,6 +65,7 @@ NOT_A_BIRTH = {
     "EMRIKerrDomainPrior": "prior of the EMRIs, whose number is fixed",
     "AmplitudeFrequencySNRPrior": "no fit uses it", "SNRPrior": "no fit uses it",
     "GBPriorWrap": "no fit uses it",
+    "Prior": "a description of what the contract for plug-ins asks of a prior, no density (globalfit/api.py)",
 }
 
 
@@ -76,6 +78,14 @@ class Pair:
 
 def everywhere(x):
     return np.ones(len(x), dtype=bool)
+
+
+def rising(x):
+    return x[:, 8] > -0.5
+
+
+def falling(x):
+    return x[:, 8] < -0.5
 
 
 def both_sides(dist, near=everywhere, periods=None, n=40000, width=0.4, centres=1000, seed=1):
@@ -158,6 +168,11 @@ class PriorTest(BirthTest):
             with self.subTest(galaxy=galaxy):
                 self.assertDensityOfItsDraws(stock_prior(use_galaxy_prior=galaxy), periods=ANGLES)
 
+    def test_with_detached_and_transferring_binaries(self):
+        for near in (rising, falling):
+            with self.subTest(near.__name__):
+                self.assertDensityOfItsDraws(stock_prior(two_group_prior=True), near, periods=ANGLES)
+
     def test_with_amplitude_instead_of_distance(self):
         self.assertDensityOfItsDraws(stock_prior(use_astrophysical_f0_mc_prior=False), periods=ANGLES)
 
@@ -203,6 +218,13 @@ class FStatisticTest(BirthTest):
         for name, near in dict(peak=self.peak, rest=lambda x: ~self.peak(x)).items():
             with self.subTest(name):
                 self.assertDensityOfItsDraws(births, near, periods=ANGLES, lost=0.005, n=100000)
+
+    def test_with_detached_and_transferring_binaries(self):
+        births = self.births(True, comb=0.3, groups=TwoGroupPrior((20.3, 20.45), self.MC))
+        for near in (rising, falling):
+            with self.subTest(near.__name__):
+                self.assertDensityOfItsDraws(
+                    births, lambda x: self.peak(x) & near(x), periods=ANGLES, lost=0.005, n=100000)
 
     def test_with_the_node_values_between_the_nodes(self):
         births = self.births(True)
@@ -279,10 +301,14 @@ class WarmStartTest(BirthTest):
         sigma = np.array([0.1, 2e-9, 1e-16, 1.2, 0.3, 0.6, 0.1, 0.05, 0.08])
         cov = np.diag(sigma ** 2)
         cov[1, 2] = cov[2, 1] = -0.5 * sigma[1] * sigma[2]
-        births = WarmStartComponents(
-            to_z.to_internal(source), cov[None], np.ones(1), basis="observable", floor_eps=0.05,
-            map_params=basis.map_params_from_map(to_z), bounded_cols={4: (-1.0, 1.0)}, **self.LOAD)
-        self.assertDensityOfItsDraws(births, lambda x: np.abs(x[:, 1] - 3.0) < BIN, periods=ANGLES)
+        for groups, near in ((None, everywhere), (TwoGroupPrior((1.0, 30.0)), rising),
+                             (TwoGroupPrior((1.0, 30.0)), falling)):
+            births = WarmStartComponents(
+                to_z.to_internal(source), cov[None], np.ones(1), basis="observable", floor_eps=0.05, groups=groups,
+                map_params=basis.map_params_from_map(to_z), bounded_cols={4: (-1.0, 1.0)}, **self.LOAD)
+            with self.subTest(groups=groups is not None, near=near.__name__):
+                self.assertDensityOfItsDraws(
+                    births, lambda x: (np.abs(x[:, 1] - 3.0) < BIN) & near(x), periods=ANGLES)
 
     def test_the_uniform_floor(self):
         from lisatools.globalfit.warmstart.proposal import WarmStartComponents

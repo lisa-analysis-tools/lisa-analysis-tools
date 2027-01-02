@@ -98,7 +98,8 @@ for model, state in run.sample(iterations=100):
 A function that samples a branch uses `branch_view(model, state, "line")`
 (`globalfit/branchview.py`): the residual without the branch, a likelihood, and
 `commit`, which keeps residual and parameters in step. The how-to page "Three
-ways in" has the full story.
+ways in" has the full story. `lisatools.testing.check_move` checks any move, a
+function or a full one, in small synthetic fits.
 
 Bookkeeping the framework owns for a function move: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out
@@ -307,8 +308,8 @@ plain-function path, see "The simplest entrances first" above.
   add the standalone `in_model*` passes).
 - **The in-model proposals of `mbh_pe` / `emri_pe` / `sobbh_pe` / `psd_pe` /
   `galfor_pe` (and GB's in-model blocks) are shaped by an information matrix**
-  whose route is a knob, not a move: `{BRANCH}_EIGEN_INFO` for the eigen
-  tables, `SIGHET_INFOMAT_ENGINE` / `GB_CHOL_CACHE` for GB. See
+  whose route is a setting, not a move: `eigen_info` (`{BRANCH}_EIGEN_INFO`) for
+  the eigen tables, `sighet_infomat_engine` / `chol_cache` for GB. See
   [`docs/eigen-info-routes.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/eigen-info-routes.md).
 - **Edit freely, validate early.** Duplicate names, empty stages, bad `kind`,
   and conflicting placement all raise at edit/materialize time with actionable

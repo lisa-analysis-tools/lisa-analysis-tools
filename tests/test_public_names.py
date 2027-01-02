@@ -38,8 +38,10 @@ MODULES = {
     ],
     "experimental": [
         "lisatools.globalfit",
+        "lisatools.globalfit.api",
         "lisatools.globalfit.hdfbackend",
         "lisatools.globalfit.stock.erebor",
+        "lisatools.testing",
     ],
 }
 #: Methods of a fit; the other attributes of the class are internal.

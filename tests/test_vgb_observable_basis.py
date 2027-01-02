@@ -643,19 +643,19 @@ class VGBKnobTest(unittest.TestCase):
             ):
                 self.assertEqual(_vgb_observable_eigen_mode(), want, raw)
 
-    def test_eigen_mode_default_is_off(self):
+    def test_eigen_mode_default_is_axis(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("VGB_INMODEL_OBSERVABLE_EIGEN", None)
-            self.assertEqual(_vgb_observable_eigen_mode(), "off")
+            self.assertEqual(_vgb_observable_eigen_mode(), "axis")
 
-    def test_eigen_mode_junk_warns_and_stays_off(self):
+    def test_eigen_mode_junk_warns_and_is_the_default(self):
         with mock.patch.dict(
             os.environ, {"VGB_INMODEL_OBSERVABLE_EIGEN": "banana"}
         ):
             with self.assertLogs(
                 "lisatools.globalfit.moves.gbspecialstretch", "WARNING"
             ):
-                self.assertEqual(_vgb_observable_eigen_mode(), "off")
+                self.assertEqual(_vgb_observable_eigen_mode(), "axis")
 
     def test_observable_arms_the_info_matrix_machinery(self):
         with mock.patch.dict(
@@ -776,8 +776,7 @@ class ReducedDrawTest(unittest.TestCase):
         poison.__getitem__ = mock.Mock(
             side_effect=AssertionError("table touched with knob off"))
         s._obs_eigen_table = poison
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("VGB_INMODEL_OBSERVABLE_EIGEN", None)
+        with mock.patch.dict(os.environ, VGB_INMODEL_OBSERVABLE_EIGEN="off"):
             new, _ = s._observable_proposal(
                 COORDS.copy(), None, np.arange(4), leaf_inds=LEAVES)
         self.assertEqual(new.shape, COORDS.shape)

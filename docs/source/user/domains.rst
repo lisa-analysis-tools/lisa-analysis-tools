@@ -1,23 +1,39 @@
 Domains
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Every data, residual and template array travels as a signal object that knows its basis:
-time domain (:class:`~lisatools.domains.TDSettings` / :class:`~lisatools.domains.TDSignal`),
-frequency domain (:class:`~lisatools.domains.FDSettings` / :class:`~lisatools.domains.FDSignal`),
-short-time FFT (:class:`~lisatools.domains.STFTSettings` / :class:`~lisatools.domains.STFTSignal`)
-and the WDM wavelet grid (:class:`~lisatools.domains.WDMSettings` /
-:class:`~lisatools.domains.WDMSignal`). Domains are never passed by string: code dispatches
-on the settings class, and a run configuration takes a settings instance or a
-``(times, dt, force_backend)`` factory (``FDSettings.make_factory`` /
-``STFTSettings.make_factory`` / ``WDMSettings.make_factory``). The 9-month and 12-month
-global-fit runs use the WDM domain.
+A signal knows its own grid: how many points, in time or in frequency, and how far apart. Here the same signal in three
+domains:
 
 .. code-block:: python
 
-    from lisatools.domains import FDSettings, TDSettings
+    import numpy as np
+    from lisatools.domains import FDSettings, TDSettings, TDSignal, WDMSettings
 
-    td = TDSettings(N=4096, dt=5.0, t0=0.0)
-    fd = FDSettings(N=2049, df=1.0 / (4096 * 5.0))
+    N, DT = 256 * 256, 5.0                      # number of samples, and seconds between them
+    t = np.arange(N) * DT
+    time = TDSignal(np.sin(2 * np.pi * 3e-3 * t)[None, :], TDSettings(N=N, dt=DT, force_backend="cpu"))
+
+    frequency = time.transform(FDSettings(N=N // 2 + 1, df=1 / (N * DT), force_backend="cpu"))
+    wavelets = time.transform(WDMSettings(Nf=256, Nt=256, dt=DT, force_backend="cpu"))
+
+    peak = np.argmax(np.abs(frequency.arr[0]))
+    print(f"{1e3 * frequency.settings.f_arr[peak]:.2f} mHz")          # 3.00 mHz
+    print(time.arr.shape, frequency.arr.shape, wavelets.arr.shape)    # (1, 65536) (1, 32769) (1, 256, 256)
+    print(np.abs(wavelets.transform(time.settings).arr - time.arr).max() < 1e-12)    # True: nothing is lost
+
+The first axis has the channels, here one. For wavelets the next two are frequency and time, ``Nf`` layers of ``Nt``
+points, with ``Nf * Nt`` the number of samples. ``force_backend="cpu"`` can be ``"cuda12x"`` for a GPU.
+
+There are four domains:
+
+- time: :class:`~lisatools.domains.TDSettings` and :class:`~lisatools.domains.TDSignal`
+- frequency: :class:`~lisatools.domains.FDSettings` and :class:`~lisatools.domains.FDSignal`
+- short Fourier transforms: :class:`~lisatools.domains.STFTSettings` and :class:`~lisatools.domains.STFTSignal`
+- wavelets (WDM): :class:`~lisatools.domains.WDMSettings` and :class:`~lisatools.domains.WDMSignal`. The long global
+  fits use this one
+
+A domain is never given as a string. Functions look at the class of the settings. A global fit takes a settings object,
+or a function that makes one when the data are there: ``WDMSettings.make_factory``, and the same for the others.
 
 Settings and signals (``lisatools.domains``)
 ---------------------------------------------
@@ -44,10 +60,9 @@ module requires ``jax``.
 Coarse WDM noise surrogate (``lisatools.coarsewdm``)
 -----------------------------------------------------
 
-A time-coarsened WDM statistic for fast noise-likelihood evaluation. It is off in the
-9-month and 12-month runs: the launchers set ``COARSE_Q=1``, and with ``Q <= 1`` the run
-never builds :class:`~lisatools.coarsewdm.CoarseWDMRuntime` (the ``all_sources`` code
-default is ``COARSE_Q=8``).
+A time-coarsened WDM statistic for fast noise-likelihood evaluation. It is off by
+default (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``): with ``Q <= 1`` the run never builds
+:class:`~lisatools.coarsewdm.CoarseWDMRuntime`.
 
 .. automodule:: lisatools.coarsewdm
     :members:

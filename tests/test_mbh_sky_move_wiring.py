@@ -46,6 +46,8 @@ class MakeMBHInnerMovesTest(unittest.TestCase):
     def _settings(self, **env):
         from lisatools.globalfit.stock.erebor.source_runtime import SourceMBHSettings
 
+        # the hops on their own: no other mixture in the stack
+        env = {"MBH_EIGEN_JUMP_MIX": "0", "MBH_DE_JUMP_MIX": "0", **env}
         with mock.patch.dict(os.environ, env, clear=False):
             for k in ("MBH_SKY_MOVE_BOTH_WEIGHT", "MBH_SKY_MOVE_LAT_WEIGHT",
                       "MBH_SKY_MOVE_LONG_WEIGHT", "MBH_INNER_MOVE_KIND"):

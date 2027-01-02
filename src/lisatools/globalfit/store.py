@@ -338,6 +338,12 @@ class Store(Mapping):
         self._force_backend = force_backend
         self._given_path = os.fspath(path)
         self.path = os.path.abspath(self._given_path)
+        if os.path.isdir(self.path):
+            stores = sorted(name for name in os.listdir(self.path) if name.endswith("_testing.h5"))
+            raise FileNotFoundError(
+                f"{self.path} is a folder. Give the file in it that ends in _testing.h5"
+                + (f": {', '.join(stores)}." if stores else ". There is none.")
+            )
         if not os.path.isfile(self.path):
             raise FileNotFoundError(f"There is no file {self.path}.")
         name, with_sub_store = _patiently(self.path, lambda: _layout(self.path))

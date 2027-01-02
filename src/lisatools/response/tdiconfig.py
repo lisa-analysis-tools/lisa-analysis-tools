@@ -170,7 +170,7 @@ class TDIConfig(LISAToolsParallelModule):
 
     @property
     def pytdiconfig(self) -> object:
-        """object: A new backend ``pyTDIConfig`` C++ object built from :attr:`pytdiconfig_args`.
+        """object: A new ``TDIConfigWrap`` C++ object built from :attr:`pytdiconfig_args`.
 
         A fresh object is constructed (and cached on ``_pytdiconfig``) on every
         access. Raises ``ValueError`` when the arguments are ``None`` (the
@@ -181,7 +181,7 @@ class TDIConfig(LISAToolsParallelModule):
             raise ValueError(
                 "Asking for c++ class. Need to set linear_interp_setup = True when configuring."
             )
-        self._pytdiconfig = self.backend.pyTDIConfig(*self._pytdiconfig_args)
+        self._pytdiconfig = self.backend.TDIConfigWrap(*self._pytdiconfig_args)
         return self._pytdiconfig
 
     @property
@@ -293,10 +293,3 @@ class TDIConfig(LISAToolsParallelModule):
             out += str(temp)
 
         return int(out)
-
-    @property
-    def ptr(self) -> int:
-        """int: Pointer of a newly built ``pyTDIConfig`` object (see :attr:`pytdiconfig`)."""
-        return self.pytdiconfig.ptr
-    
-    

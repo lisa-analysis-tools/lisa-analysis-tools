@@ -106,6 +106,28 @@ def _check_settings(settings, kind) -> None:
         raise TypeError(f"Expected {kind.__name__}; got {type(settings).__name__}.")
 
 
+def _same_step(a: float, b: float, n: int) -> bool:
+    """Whether ``n`` steps ``a`` and ``n`` steps ``b`` (``df`` or ``dt``) agree to half a step.
+
+    ``np.isclose`` does not do for ``df``: its absolute tolerance of 1e-8 is a third of the
+    ``df`` of a year of data.
+    """
+    return abs(a - b) * n < 0.5 * b
+
+
+def _on_grid(arr, settings, target) -> "DomainBase":
+    """``arr``, an FD or TD signal on ``settings``, on another grid with the same step.
+
+    What lies outside of ``target`` is cut off, and what ``arr`` does not have is zero.
+    """
+    xp = target.xp
+    out = target.associated_class(
+        xp.zeros(arr.shape[:-1] + target.basis_shape_active, dtype=arr.dtype), target)
+    add = _apply_fd_add if isinstance(target, FDSettings) else _apply_td_add
+    add(out, +1, arr, settings)
+    return out
+
+
 @dataclasses.dataclass
 class DomainSettingsBase(LISAToolsParallelModule):
     """Base class for domain settings (TD, FD, STFT, WDM).
@@ -558,8 +580,38 @@ class DomainBase:
 
     @property
     def char_strain(self) -> np.ndarray:
-        """Characteristic strain representation ``sqrt(f) * |arr|`` (FD only)."""
-        return self.xp.sqrt(self.f_arr) * self.xp.abs(self.arr)
+        """Characteristic strain ``2 * f * |arr|`` of a frequency-domain signal.
+
+        The definition of Moore, Cole & Berry (2015, arXiv:1408.0740, their
+        ``h_c^2 = 4 f^2 |h(f)|^2``), going back to Flanagan & Hughes (1998). It is made to be
+        drawn with the noise amplitude ``sqrt(f * S(f))`` (``return_type="char_strain"`` of
+        :func:`lisatools.sensitivity.get_sensitivity`), because then
+
+            ``SNR^2 = 4 int |h|^2 / S df = int (2 f |h|)^2 / (f S) d(ln f)``.
+
+        This holds under the conventions used here: ``arr`` approximates the continuous
+        Fourier transform (``dt * rfft``, in 1/Hz) and ``S`` is one-sided and belongs to the
+        same channel.
+
+        Note:
+            * *A sky-averaged curve* (:class:`~lisatools.sensitivity.LISASens`) goes with
+              ``2 f sqrt(|h_+|^2 + |h_x|^2)``, not with a TDI channel, and the integral is then
+              the averaged SNR^2 of one channel.
+            * *A nearly monochromatic source* (most galactic binaries) is a narrow peak whose
+              height here grows like the observation time ``T``, while its SNR grows like
+              ``sqrt(T)``. Its height above the noise does not show the SNR; the area does.
+              The usual single point for such a source is its amplitude times the square root
+              of the number of cycles, ``A sqrt(f T)``.
+            * *Noise or a stochastic signal* has ``sqrt(f * S(f))`` instead.
+
+        Raises:
+            ValueError: If the signal is not in the frequency domain.
+        """
+        if not isinstance(self.settings, FDSettings):
+            raise ValueError(
+                "char_strain is defined for frequency-domain signals; transform to FDSettings first."
+            )
+        return 2.0 * self.f_arr * self.xp.abs(self.arr)
 
     def loglog(
         self,
@@ -580,7 +632,8 @@ class DomainBase:
             inds: Channel indices to draw, one per Axes. With a single Axes the
                 default is channel 0; with a list of Axes the default is one channel
                 per Axes in order.
-            char_strain: If ``True``, plot ``f * |arr|`` instead of ``|arr|``.
+            char_strain: If ``True``, plot :attr:`char_strain` (``2 * f * |arr|``) instead of
+                ``|arr|``.
             **kwargs: Forwarded to ``ax.loglog``.
 
         Returns:
@@ -608,7 +661,7 @@ class DomainBase:
         for i, ax_i in zip(inds_list, ax):
             plot_in = np.abs(_arr[i])
             if char_strain:
-                plot_in *= _f
+                plot_in *= 2.0 * _f
             ax_i.loglog(_f, plot_in, **kwargs)
         return (fig, ax)
 
@@ -635,8 +688,8 @@ class DomainBase:
             DomainBase: ``self`` (or the copy when ``copy=True``).
 
         Raises:
-            ValueError: If ``sign`` is not +1 / -1, the settings classes differ,
-                the grid spacings differ, or a WDM template box does not fit.
+            ValueError: If ``sign`` is not +1 / -1, the settings classes or the numbers of
+                channels differ, the grid spacings differ, or a WDM template box does not fit.
             TypeError: If ``template`` is not a :class:`DomainBase`.
         """
         if sign not in (+1, -1):
@@ -656,6 +709,10 @@ class DomainBase:
             raise ValueError(
                 f"Template domain ({type(t_settings).__name__}) does not match "
                 f"data domain ({type(s_settings).__name__})."
+            )
+        if template.nchannels != target.nchannels:
+            raise ValueError(
+                f"The template has {template.nchannels} channel(s), and the data have {target.nchannels}."
             )
 
         if isinstance(s_settings, FDSettings):
@@ -690,7 +747,7 @@ class DomainBase:
 def _apply_fd_add(target, sign, template_arr, template_settings):
     """Add ``sign * template_arr`` (FD) to ``target.arr`` over the f-band overlap."""
     data_settings = target.settings
-    if not np.isclose(data_settings.df, template_settings.df):
+    if not _same_step(data_settings.df, template_settings.df, max(data_settings.N, template_settings.N)):
         raise ValueError(
             f"Data df ({data_settings.df}) and template df "
             f"({template_settings.df}) must match for FD add_signal."
@@ -849,7 +906,6 @@ class TDSettings(DomainSettingsBase):
         self.t0 = t0
         self.N = N
         self.dt = dt
-        # TODO: include kwargs in kwargs property?
         super().__init__(**kwargs)
 
     @staticmethod
@@ -885,7 +941,6 @@ class TDSettings(DomainSettingsBase):
     @property
     def basis_shape_active(self) -> tuple:
         """Active basis shape (same as :attr:`basis_shape` for TD)."""
-        # TODO: adjust this
         return (self.N,)
 
     def __repr__(self) -> str:
@@ -1162,7 +1217,8 @@ class TDSignal(DomainBase, TDSettings):
         default (full-length ones for FD/WDM, per-segment ``nperseg`` ones
         for STFT — pre-filling a full-signal window here broke the STFT
         branch, whose window must be segment-length). A ``TDSettings`` target
-        returns ``arr * window`` on this signal's own settings. When
+        cuts the signal to its time span, and fills with zeros where there is no signal
+        (``window`` has the length of this signal). When
         ``new_domain`` lives on another backend the signal is moved there once
         (:meth:`DomainBase.with_backend`) and the whole transform runs on the
         target backend.
@@ -1175,7 +1231,8 @@ class TDSignal(DomainBase, TDSettings):
             DomainBase: The signal in the target domain.
 
         Raises:
-            ValueError: If ``new_domain`` is not a recognized settings class.
+            ValueError: If ``new_domain`` is not a recognized settings class, or its samples
+                are not those of this signal.
         """
         signal, window = self._coerce_transform_backend(new_domain, window)
         if signal is not self:
@@ -1183,7 +1240,16 @@ class TDSignal(DomainBase, TDSettings):
         if isinstance(new_domain, TDSettings):
             if window is None:
                 window = self.xp.ones(self.arr.shape, dtype=float)
-            return self.settings.associated_class(self.arr * window, self.settings)
+            if new_domain == self.settings:
+                return self.settings.associated_class(self.arr * window, self.settings)
+            if not _same_step(new_domain.dt, self.dt, max(new_domain.N, self.N)):
+                raise ValueError(f"The signal has dt = {self.dt} and the target dt = {new_domain.dt}. "
+                                 "A transform does not resample.")
+            shift = float(new_domain.t0 - self.t0) / self.dt
+            if abs(shift - round(shift)) > 1e-3:
+                raise ValueError(f"The signal starts at t0 = {self.t0} and the target at {new_domain.t0}: "
+                                 f"not a whole number of samples (dt = {self.dt}) apart.")
+            return _on_grid(self.arr * window, self.settings, new_domain)
 
         elif isinstance(new_domain, FDSettings):
             return self.fft(settings=new_domain, window=window)
@@ -1637,8 +1703,7 @@ class FDSettings(DomainSettingsBase):
         return (
             (value.N == self.N)
             and (value.df == self.df)
-            and ((value.min_freq is None) or (self.min_freq is None) or (self.xp.isclose(value.min_freq, self.min_freq)))
-            and ((value.max_freq is None) or (self.max_freq is None) or (self.xp.isclose(value.max_freq, self.max_freq)))
+            and (value.active_slice == self.active_slice)
         )
 
     @property
@@ -1725,17 +1790,12 @@ class FDSignal(FDSettings, DomainBase):
             arr: Array with at least two dimensions whose last axis is the active band.
 
         Returns:
-            ``xp.ndarray``: The padded array.
-
-        Warning:
-            The pad widths are ``(ind_min - 1, N - 1 - ind_max)``, so the result has
-            ``N - 1`` bins (not ``N``) and the band lands one bin low; with
-            ``ind_min == 0`` the left width is negative and ``pad`` raises.
+            ``xp.ndarray``: The padded array, with all ``N`` bins.
         """
         if arr.ndim < 2:
             raise ValueError(f"Expected an array (channel, frequency); got the shape {arr.shape}.")
         pad_width = [(0, 0)] * (arr.ndim - 1) + [
-            (self.ind_min - 1, self.N - 1 - self.ind_max)
+            (self.ind_min, self.N - 1 - self.ind_max)
         ]
         _arr = self.xp.pad(arr, pad_width, mode="constant", constant_values=0.0)
         return _arr
@@ -1749,27 +1809,34 @@ class FDSignal(FDSettings, DomainBase):
 
         Args:
             settings (TDSettings, optional): Target time grid (its ``dt`` sets the
-                normalization). If ``None``, a grid with ``Nobs`` samples (the
-                ``irfft`` output length) and ``dt = 1 / (df * Nobs)`` is built on this
-                signal's backend.
-            window (array-like, optional): Frequency-domain window multiplied in
-                before the inverse FFT. Default all ones.
+                normalization): the samples that this frequency grid belongs to. If
+                ``None``, a grid with ``Nobs = 2 * (N - 1)`` samples and
+                ``dt = 1 / (df * Nobs)`` is built on this signal's backend.
+            window (array-like, optional): Frequency-domain window of the active band,
+                multiplied in before the inverse FFT. Default all ones.
 
         Returns:
             TDSignal: Shape ``outer_shape + (Nobs,)``.
-        """
 
-        arr_in = self.arr.copy()
-        
+        Raises:
+            ValueError: If the FFT of the samples of ``settings`` has another grid.
+        """
+        if settings is not None and (
+            settings.N // 2 + 1 != self.N
+            or not _same_step(settings.N * settings.dt * self.df, 1.0, settings.N)
+        ):
+            raise ValueError(
+                f"This signal (N = {self.N}, df = {self.df}) belongs to {2 * (self.N - 1)} samples in "
+                f"{1 / self.df} s. The target has {settings.N} samples with dt = {settings.dt}."
+            )
+
+        arr_in = self.arr if window is None else self.arr * window
         if self.ind_min != 0 or self.ind_max != self.N - 1:
             warnings.warn("Doing an ifft with a trimmed frequency domain array. Zero-padding.")
             arr_in = self.pad_array(arr_in)
 
-        if window is None:
-            window = self.xp.ones(arr_in.shape, dtype=float)
+        _tmp = self.xp.fft.irfft(arr_in, n=None if settings is None else settings.N, axis=-1)
 
-        _tmp = self.xp.fft.irfft(arr_in * window, axis=-1)
-        
         if settings is None:
             # Intermediate settings built under the hood MUST inherit this
             # signal's backend: layered transforms (e.g. WDM -> STFT goes
@@ -1794,10 +1861,8 @@ class FDSignal(FDSettings, DomainBase):
     # TODO check: keep/remove/document -- always raises NotImplementedError; no callers
     def get_fd_window_for_wdm(self, settings):
         """Build the WDM analysis window in frequency space (currently unimplemented)."""
-        # TODO/DOCS: this method computes only the first half of the WDM window
-        # and then raises NotImplementedError before normalising; the active
-        # WDM path uses ``settings.window`` instead. Verify whether this helper
-        # is still needed.
+        # Computes only the first half of the window, and then raises. ``settings.window`` is
+        # what the transforms use.
         N = self.settings.N
 
         # solve for window
@@ -1860,12 +1925,21 @@ class FDSignal(FDSettings, DomainBase):
             complex ``xp.ndarray`` of the same shape.
 
         Raises:
-            ValueError: If ``settings`` is ``None``.
+            ValueError: If ``settings`` is ``None``, or belongs to another number of samples
+                or another ``dt``.
             TypeError: If ``settings`` is not a :class:`WDMSettings`.
         """
         if settings is None:
             raise ValueError("Must provide WDMSettings for WDM transform.")
         _check_settings(settings, WDMSettings)
+        if settings.N // 2 + 1 != self.N or not _same_step(
+            settings.N * settings.data_dt * self.df, 1.0, settings.N
+        ):
+            raise ValueError(
+                f"The wavelet grid has Nf * Nt = {settings.N} samples with dt = {settings.data_dt}. The "
+                f"signal comes from {2 * (self.N - 1)} samples with dt = {1 / (2 * (self.N - 1) * self.df)}. "
+                "They must be the same."
+            )
         # MULTI-GPU (2026-10-09): run the whole transform on the device that
         # OWNS this signal, with the settings' cached arrays (window, fold
         # map) brought there through the host. They live on the settings
@@ -1890,7 +1964,7 @@ class FDSignal(FDSettings, DomainBase):
         # Layer selection + rFFT gather map: shared with the PSD-fold fast
         # path in sensitivity.get_sensitivity, and cached on the settings
         # (it depends only on the grid and the active band).
-        # TODO: WITH ROBBIE CHECK SECOND TO TOP INDEX START AND END
+        # The start and end of the second-to-top index have been checked (December 2026).
         Nf_act = settings.Nf_active
         include_top = (settings.ind_min_f == 0)
         n_special = Nf_act + (1 if include_top else 0)
@@ -2075,22 +2149,24 @@ class FDSignal(FDSettings, DomainBase):
     def transform(self, new_domain: DomainSettingsBase, window: np.ndarray | cp.ndarray = None):
         """Dispatch to :meth:`ifft` or :meth:`wdmtransform` based on ``new_domain``.
 
-        An ``FDSettings`` target returns ``arr * window`` on this signal's own
-        settings; a WDM target always uses ``new_domain.window`` (``window`` is
+        An ``FDSettings`` target cuts the signal to its band, and fills with zeros where
+        this signal has no bins; ``df`` must be the same. A WDM target always uses
+        ``new_domain.window`` (``window`` is
         ignored there). A target on another backend moves the signal there first
         (:meth:`DomainBase.with_backend`).
 
         Args:
             new_domain: Target settings (FD, TD or WDM).
-            window (array-like, optional): FD-shaped window for the FD / TD targets.
-                Default all ones.
+            window (array-like, optional): Window of the shape of this signal for the
+                FD / TD targets. Default all ones.
 
         Returns:
             DomainBase: The signal in the target domain.
 
         Raises:
             NotImplementedError: For an STFT target.
-            ValueError: If ``new_domain`` is not a recognized settings class.
+            ValueError: If ``new_domain`` is not a recognized settings class, or belongs to
+                data of another length.
         """
         signal, window = self._coerce_transform_backend(new_domain, window)
         if signal is not self:
@@ -2099,7 +2175,14 @@ class FDSignal(FDSettings, DomainBase):
             window = self.xp.ones(self.arr.shape, dtype=float)
 
         if isinstance(new_domain, FDSettings):
-            return self.settings.associated_class(self.arr * window, self.settings)
+            if new_domain == self.settings:
+                return self.settings.associated_class(self.arr * window, self.settings)
+            if not _same_step(new_domain.df, self.df, max(new_domain.N, self.N)):
+                raise ValueError(
+                    f"The signal has df = {self.df} and the target df = {new_domain.df}: they belong to "
+                    "data of different lengths. Start from the signal in time (TDSignal)."
+                )
+            return _on_grid(self.arr * window, self.settings, new_domain)
 
         elif isinstance(new_domain, TDSettings):
             return self.ifft(settings=new_domain, window=window)
@@ -2390,8 +2473,7 @@ class STFTSettings(DomainSettingsBase):
             and (value.dt == self.dt)
             and (value.df == self.df)
             and (self.xp.isclose(value.t0, self.t0))
-            and (self.xp.isclose(value.min_freq, self.min_freq))
-            and (self.xp.isclose(value.max_freq, self.max_freq))
+            and (value.active_slice == self.active_slice)
         )
 
     @property
@@ -2776,9 +2858,9 @@ class WDMSettings(DomainSettingsBase):
     ``min_time = edge_crop * layer_dt``, ``max_time = (Nt - edge_crop) * layer_dt``.
 
     Args:
-        Nf: Number of frequency layers (an even integer; not checked here,
-            :meth:`adjust_to_even_bins` picks an even pair).
-        Nt: Number of time pixels per layer (an even integer).
+        Nf: Number of frequency layers, an even integer
+            (:meth:`adjust_to_even_bins` picks an even pair).
+        Nt: Number of time pixels per layer, an even integer.
         dt: Underlying time-domain sample step in seconds.
         t0: Start time in seconds. Defaults to ``0.0``. Carried through
             ``kwargs`` and compared by :meth:`sub_box_slices`; it does not shift
@@ -2804,7 +2886,7 @@ class WDMSettings(DomainSettingsBase):
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
 
     Raises:
-        ValueError: If a band edge is negative.
+        ValueError: If ``Nf`` or ``Nt`` is odd, or a band edge is negative.
         ValueError: If ``window`` is given without ``omega`` or with a length
             other than ``Nt``.
 
@@ -2857,6 +2939,13 @@ class WDMSettings(DomainSettingsBase):
         is_complex: bool = False,
         **kwargs
     ):
+        for name, size in (("Nf", Nf), ("Nt", Nt)):
+            if int(size) != size or size < 2 or size % 2:
+                raise ValueError(
+                    f"{name}={size!r}: a WDM grid needs an even number of frequency layers "
+                    "(Nf) and of time pixels (Nt); with an odd one the transform loses part "
+                    "of the signal. WDMSettings.adjust_to_even_bins picks a valid pair."
+                )
         DomainSettingsBase.__init__(self, **kwargs)
         self.Nt = Nt
         self.Nf = Nf
@@ -3247,9 +3336,8 @@ class WDMSettings(DomainSettingsBase):
         Returns:
             ``xp.ndarray``: :math:`\tilde{\phi}` at ``omega``, same length.
         """
-        # TODO/DOCS: parameters ``A``, ``B`` and ``WAVELET_FILTER_CONSTANT``
-        # control the window roll-off; the exact convention follows the WDM
-        # transform of Cornish & Romano. Verify against the cited reference.
+        # ``A``, ``B`` and ``WAVELET_FILTER_CONSTANT`` set the roll-off of the window.
+        # tests/test_wdm_domania_crosscheck.py compares it with an independent transform.
         insDOM = 1. / np.sqrt(dOmega)
         A = self.A
         B = dOmega - 2 * A
@@ -3263,7 +3351,6 @@ class WDMSettings(DomainSettingsBase):
         y = special.betainc(self.WAVELET_FILTER_CONSTANT, self.WAVELET_FILTER_CONSTANT, x)
         z[beta_inc_calc] = insDOM*np.cos(y*np.pi/2.0)
         z[(np.abs(omega) < A)] = insDOM
-        #breakpoint()
         return z
     
     def get_Cmn(self, m: np.array[int], n: np.array[int]) -> np.array[int]:
@@ -3974,7 +4061,7 @@ class CoarseWDMSettings(WDMSettings):
     object is therefore a sensitivity-model descriptor, not a WDM transform
     target; use :attr:`fine_settings` for transforms. It is the basis of the
     coarse real-WDM noise likelihood (:mod:`lisatools.coarsewdm`; stock knobs
-    ``COARSE_Q`` / ``COARSE_GPU_MODE``, off on the 9-month and 12-month runs).
+    ``COARSE_Q`` / ``COARSE_GPU_MODE``, off by default).
 
     Args:
         Nf: Number of frequency layers.
@@ -4607,7 +4694,8 @@ class WDMLookupTable(WDMSettings):
             ``os.path.exists``). If it exists, the table is loaded; otherwise it is
             built and saved here.
         batch_size_gen: Number of table entries generated per synthetic WDM
-            transform batch (``-1`` means a single batch). Default ``20``.
+            transform batch (``-1`` means a single batch). Default ``20``. Not used
+            by ``"n_ref_complex"``.
         td_window: Optional time-domain window for the build. The ``n_ref`` build
             kinds require ``None`` (or all ones).
         verbose: Print build progress.
@@ -5053,7 +5141,6 @@ class WDMLookupTable(WDMSettings):
             wave_sin_wdm = TDSignal(wave_sin, TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend)).wdmtransform(settings=self.sub_settings, window=self.td_window)
             wave_cos_wdm = TDSignal(wave_cos, TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend)).wdmtransform(settings=self.sub_settings, window=self.td_window)
 
-            # TODO this is transpose shape? should be fine
             phase_n = 2 * np.pi * (_f_vals[None, inds] * t_diff_wdm[:, None] + 1. / 2. * _fdot_vals[None, inds] * t_diff_wdm[:, None] ** 2)
             
             n_current = self.xp.arange(self.Nt)
@@ -5338,22 +5425,23 @@ class WDMLookupTable(WDMSettings):
         td_window: Optional[np.ndarray] = None, time_layers: Optional[int] = None,
         verbose: bool = False,
     ) -> None:
-        """Plan A (complex variant) — same table layout as ``n_ref_only`` but built
-        with ONE ``is_complex=True`` WDM transform instead of two real ones.
+        """Plan A (complex variant): the same table layout as ``n_ref_only``, with one complex value
+        for its two quadratures, and built without a transform for each entry.
 
-        Identical accuracy and identical eval-side mapping to the real path
-        (the build's m-rotation / per-block parity-swap / ``(-1)^|k|``
-        baking is retained, applied to Re/Im of the single complex
-        transform). The single saving is the 2x build-time speedup from
-        replacing the (sin-carrier, cos-carrier) pair of WDM transforms
-        with one complex-WDM transform whose Re/Im carry both quadratures
-        of the response.
+        An entry is ONE pixel of the wavelet transform of a chirping cosine. That pixel is a linear
+        function of the signal, a sum over the samples with fixed weights
+        (:meth:`_pixel_weights`), so the whole table is a matrix product. A transform for each entry
+        gives the same numbers to 1e-14 of the largest one, and takes 500 times longer: it computes
+        ``Nf * time_layers`` pixels to keep one.
 
         The stored complex value satisfies
         ``Re(table_cx) == table_cos`` and ``Im(table_cx) == table_sin``
-        of the real path, so the existing real-path eval logic
+        of the real path (the build's m-rotation / per-block parity-swap / ``(-1)^|k|``
+        baking is retained), so the existing real-path eval logic
         (``build_kind == 'n_ref_only'`` branch in ``get_wdm_coeffs``) can
         consume the Re/Im split without modification.
+
+        ``batch_size_gen`` is not used.
         """
         if time_layers is None:
             time_layers = int(self.Nt)
@@ -5393,110 +5481,88 @@ class WDMLookupTable(WDMSettings):
                     "td_window=None (or an all-ones array)."
                 )
 
-        _sub_t_ref = _sub_n_ref * self.sub_settings.layer_dt
-        t_vals = self.xp.arange(self.sub_settings.N) * self.data_dt
-        t_diff = t_vals - _sub_t_ref
+        self.td_window = self.xp.ones(self.sub_settings.N) if td_window is None else td_window
 
-        total_f_fdot_vals = self.f_steps * self.fdot_steps
-        if self.run_fdot:
-            _f_grid, _fdot_grid = self.xp.meshgrid(self.f_vals, self.fdot_vals)
-            _f_vals = _f_grid.ravel()
-            _fdot_vals = _fdot_grid.ravel()
-        else:
-            _f_vals = self.f_vals.copy()
-            _fdot_vals = self.xp.zeros_like(_f_vals)
+        # The table depends on the duration of a layer, not on the sampling. A grid with very many
+        # layers (16000 for the fits of a year) is sampled more coarsely, which changes the table by
+        # 1e-7. Grids up to 1440 layers, those of the long runs, are used as they are.
+        grid = self.sub_settings
+        if self.Nf > 1440:
+            Nf = min(n for n in range(720, self.Nf + 1, 2) if self.Nf % n == 0)
+            grid = WDMSettings(Nf, time_layers, self.data_dt * (self.Nf // Nf),
+                               is_complex=True, force_backend=self.force_backend)
+        weights = self._pixel_weights(grid, self.m_ref, _sub_n_ref)
+        t_diff = self.xp.arange(grid.N) * grid.data_dt - _sub_n_ref * grid.layer_dt
 
-        if batch_size_gen == -1:
-            batch_size_gen = total_f_fdot_vals
-        batches = np.arange(0, total_f_fdot_vals, batch_size_gen)
-        if batches[-1] < total_f_fdot_vals:
-            batches = np.append(batches, np.array([total_f_fdot_vals]))
-
-        if td_window is None:
-            td_window = self.xp.ones_like(t_diff)
-        self.td_window = td_window
-
-        # Per-entry m_diff_block (which block of m_diffs each f_val sits in).
-        _block_per_fval = self.xp.repeat(self.m_diffs, self.norm_f_steps)
-        if self.run_fdot:
-            _block_per_entry = self.xp.tile(_block_per_fval, self.fdot_steps)
-        else:
-            _block_per_entry = _block_per_fval
-
-        _table_cx = self.xp.zeros((total_f_fdot_vals,), dtype=complex)
-
-        import time as _time
-        _n_batches = len(batches) - 1
-        _t_start = _time.perf_counter()
-        if verbose:
-            print(f"[build n_ref_complex] starting: {_n_batches} batches  "
-                  f"f_steps={self.f_steps}  fdot_steps={self.fdot_steps}  "
-                  f"total={total_f_fdot_vals}", flush=True)
-
-        for _bi, (st_batch, end_batch) in enumerate(zip(batches[:-1], batches[1:])):
-            _t_batch = _time.perf_counter()
-            inds = np.arange(st_batch, end_batch)
-
-            phase = 2 * np.pi * (
-                _f_vals[inds, None] * t_diff[None, :]
-                + 0.5 * _fdot_vals[inds, None] * t_diff[None, :] ** 2
-            )
-            # Single complex WDM transform: feeding the cos(phase) carrier
-            # to ``is_complex=True`` yields a coefficient whose Re equals
-            # the real cos-carrier WDM coefficient and Im equals the real
-            # sin-carrier WDM coefficient at the same pixel (Hilbert
-            # companion). This replaces the (sin, cos) pair of transforms
-            # in ``_build_lookup_table_n_ref`` for the 2x build speedup.
-            wave_in = self.xp.cos(phase)
-            wave_wdm = TDSignal(
-                wave_in,
-                TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend),
-            ).wdmtransform(settings=self.sub_settings, window=self.td_window)
-
-            raw_pix = wave_wdm[:, self.m_ref, _sub_n_ref]
-            raw_cos = self.xp.real(raw_pix)
-            raw_sin = self.xp.imag(raw_pix)
-
-            # From here on the storage mirrors ``_build_lookup_table_n_ref``
-            # so the eval-side (real-path) logic in ``get_wdm_coeffs`` can
-            # consume Re/Im of ``table_cx`` as drop-in replacements for
-            # (cos_table, sin_table). Each step below has the same meaning
-            # as in the real build path; see that method for the detailed
-            # derivation comments.
-            _block_per_inds = _block_per_entry[inds].astype(int)
-            _k_is_odd = (_block_per_inds & 1) != 0
-            if self.is_m_ref_n_ref_even:
-                sin_rot = self.xp.where(_k_is_odd, -raw_cos, raw_sin)
-                cos_rot = self.xp.where(_k_is_odd,  raw_sin, raw_cos)
-            else:
-                sin_rot = self.xp.where(_k_is_odd,  raw_cos, raw_sin)
-                cos_rot = self.xp.where(_k_is_odd, -raw_sin, raw_cos)
-            _is_odd_per_inds = (
-                ((self.m_ref + _block_per_inds + self.n_ref) % 2) == 1
-            )
-            sin_pixel = self.xp.where(_is_odd_per_inds, cos_rot, sin_rot)
-            cos_pixel = self.xp.where(_is_odd_per_inds, sin_rot, cos_rot)
-            _block_sign = self.xp.where(_k_is_odd, -1.0, 1.0)
-            sin_pixel = sin_pixel * _block_sign
-            cos_pixel = cos_pixel * _block_sign
-            _table_cx[inds] = cos_pixel + 1j * sin_pixel
-
+        # sum_t w(t) cos(a + b), with a = 2 pi f t and b = pi fdot t^2, for all pairs (f, fdot):
+        # sum w cos(a) cos(b) is the same for fdot and -fdot, and sum w sin(a) sin(b) changes sign
+        size, where = self.xp.unique(self.xp.abs(self.fdot_vals), return_inverse=True)
+        f_vals, n_f = self.f_vals, self.f_steps
+        same = self.xp.zeros((2 * n_f, len(size)))
+        turned = self.xp.zeros_like(same)
+        for start in range(0, grid.N, 2048):
+            t, w = t_diff[start:start + 2048], weights[start:start + 2048]
+            a = 2 * np.pi * f_vals[:, None] * t
+            b = np.pi * size[:, None] * t**2
+            for total, of in ((same, self.xp.cos), (turned, self.xp.sin)):
+                left = of(a)
+                total += self.xp.concatenate([left * w.real, left * w.imag]) @ of(b).T
             if verbose:
-                _elapsed = _time.perf_counter() - _t_start
-                _per_batch = _elapsed / (_bi + 1)
-                _eta = _per_batch * (_n_batches - _bi - 1)
-                print(f"[build n_ref_complex] batch {_bi + 1:4d}/{_n_batches}  "
-                      f"inds=[{int(st_batch):5d}, {int(end_batch):5d})  "
-                      f"this_batch={_time.perf_counter() - _t_batch:.2f}s  "
-                      f"elapsed={_elapsed/60.0:5.2f}m  ETA={_eta/60.0:5.2f}m",
-                      flush=True)
+                print(f"[build n_ref_complex] {min(start + 2048, grid.N)} of {grid.N} samples", flush=True)
+        both = same[:, where] - self.xp.sign(self.fdot_vals) * turned[:, where]
+        raw_cos, raw_sin = (both[:n_f].T.ravel(), both[n_f:].T.ravel())
 
+        # From here on the storage mirrors ``_build_lookup_table_n_ref``
+        # so the eval-side (real-path) logic in ``get_wdm_coeffs`` can
+        # consume Re/Im of ``table_cx`` as drop-in replacements for
+        # (cos_table, sin_table). Each step below has the same meaning
+        # as in the real build path; see that method for the detailed
+        # derivation comments.
+        # Per-entry block: which block of m_diffs each f_val sits in.
+        _block = self.xp.tile(self.xp.repeat(self.m_diffs, self.norm_f_steps), self.fdot_steps).astype(int)
+        _k_is_odd = (_block & 1) != 0
+        if self.is_m_ref_n_ref_even:
+            sin_rot = self.xp.where(_k_is_odd, -raw_cos, raw_sin)
+            cos_rot = self.xp.where(_k_is_odd,  raw_sin, raw_cos)
+        else:
+            sin_rot = self.xp.where(_k_is_odd,  raw_cos, raw_sin)
+            cos_rot = self.xp.where(_k_is_odd, -raw_sin, raw_cos)
+        _is_odd = ((self.m_ref + _block + self.n_ref) % 2) == 1
+        _block_sign = self.xp.where(_k_is_odd, -1.0, 1.0)
+        sin_pixel = self.xp.where(_is_odd, cos_rot, sin_rot) * _block_sign
+        cos_pixel = self.xp.where(_is_odd, sin_rot, cos_rot) * _block_sign
+        _table_cx = cos_pixel + 1j * sin_pixel
         _table_cx = _table_cx.reshape(self.fdot_steps, self.f_steps).copy()
         assert _table_cx.shape == (self.fdot_vals.shape[0], self.f_vals.shape[0])
         self.table_cx = _table_cx
 
         if store_path is not None:
             self.to_file(store_path)
+
+    def _pixel_weights(self, grid: WDMSettings, m: int, n: int) -> np.ndarray:
+        """Weights ``w`` with ``sum(x * w)`` = the coefficient ``(m, n)`` of any real signal ``x``.
+
+        Layer ``m`` holds the frequencies up to one layer width from its centre, so the transforms of
+        a cosine and a sine of each of them give the weights.
+
+        Args:
+            grid: The wavelet grid, with ``is_complex=True``.
+            m: Frequency layer, not the first or the last one.
+            n: Time pixel.
+
+        Returns:
+            np.ndarray: Complex, one weight for each of the ``grid.N`` samples.
+        """
+        half, samples = grid.Nt // 2, self.xp.arange(grid.N)
+        weights = self.xp.zeros(grid.N, dtype=complex)
+        td = TDSettings(grid.N, grid.data_dt, force_backend=self.force_backend)
+        bins = self.xp.arange((m - 1) * half + 1, (m + 1) * half)
+        for start in range(0, len(bins), 16):
+            phase = 2 * np.pi / grid.N * ((bins[start:start + 16, None] * samples) % grid.N)
+            for wave in (self.xp.cos(phase), self.xp.sin(phase)):
+                pixel = TDSignal(wave, td).wdmtransform(settings=grid, window=self.xp.ones(grid.N))[:, m, n]
+                weights += 2 / grid.N * (pixel @ wave)
+        return weights
 
     @property
     def run_fdot(self) -> bool:

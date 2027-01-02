@@ -42,10 +42,9 @@ Role in production: the variants are standalone noise studies, but three
 pieces of this module are part of the production ``all_sources`` branch set:
 :class:`NoisePSDSettings` (its ``psd`` block), :data:`PSD_INJECTION` (the
 fallback psd levels) and :data:`GALFOR_INJECTION` (the foreground reference).
-The unequal-arm switch (``UNEQUAL_ARM``) is wired here by
-:func:`~lisatools.globalfit.stock.erebor.noise.wire_unequal_arm_psd`;
-``all_sources`` carries a duplicate of that wiring
-(``AllSourcesGlobalFit._wire_unequal_arm``).
+The unequal-arm switch (``UNEQUAL_ARM``) is wired by
+:func:`~lisatools.globalfit.stock.erebor.noise.wire_unequal_arm_psd`, here and in
+``all_sources``.
 """
 
 from __future__ import annotations
@@ -55,7 +54,7 @@ import logging
 import typing
 
 import numpy as np
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from lisatools.domains import WDMSettings
 
@@ -74,6 +73,7 @@ from ..noise import (
     prepare_galfor_branch,
     prepare_psd_branch,
     resolve_galfor_modulation,
+    uses_unequal_arms,
     wire_unequal_arm_psd,
 )
 from ..stochastic import SGWBSettings, SGWBSetup
@@ -155,8 +155,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``768``.
         nt: WDM time layers. Default ``1024``.
-        min_freq: Data-band floor [Hz]. Default ``3e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``3e-4``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0`` (rectangular).
         edge_crop_wavelets: Default ``0`` (no crop; the synthetic draw fills
             the full grid).
@@ -173,8 +173,10 @@ class NoiseGeneralSettings(EreborGeneralSettings):
             Default ``False``.
         psd_build_threads: CPU threads for the per-walker sensitivity builds
             in the noise move. Env ``PSD_BUILD_THREADS``. Default ``1``.
-        unequal_arm: Unequal-arm instrument noise from the NOISE brick's
-            ``/ltts`` (mojito only). Env ``UNEQUAL_ARM``. Default ``False``.
+        unequal_arm: Model the instrument noise with the real length of each arm.
+            The light travel times come from the NOISE brick's ``/ltts``, or from
+            the run's orbits when the data have no such table; synthetic noise is
+            drawn with the same ones. Env ``UNEQUAL_ARM``. Default ``True``.
         unequal_arm_stride: Delay-table decimation. Env
             ``UNEQUAL_ARM_STRIDE``. Default ``200``.
         wdm_psd_method: Backend-wide WDM PSD method (``None`` = exact fold).
@@ -200,8 +202,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 768
     nt: typing.Optional[int] = 1024
-    min_freq: float = 3e-4
-    max_freq: float = 8e-3
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 3e-4, float))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
     nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
@@ -252,15 +254,9 @@ class NoiseGeneralSettings(EreborGeneralSettings):
         default_factory=env_default("PSD_BUILD_THREADS", 1, int)
     )
 
-    # --- unequal-arm instrument noise (env UNEQUAL_ARM=1) ---
-    # Mirror all_sources so this diagnostic exercises v8's EXACT noise model:
-    # swap the equal-arm InstrumentNoise for UnequalArmInstrumentNoise, the six
-    # link light travel times read from the mojito NOISE brick's /ltts group and
-    # averaged per WDM time column (LinkDelayTable). Mojito data only;
-    # synthetic/sangria carry no delay table and are refused loudly. Default
-    # False -> standard InstrumentNoise, bit-identical to before.
+    # --- unequal-arm instrument noise (env UNEQUAL_ARM), as in all_sources ---
     unequal_arm: bool = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM", False, bool)
+        default_factory=env_default("UNEQUAL_ARM", True, bool)
     )
     # Decimation of the tabulated per-link delays (brick tabulates one sample
     # per 2.5 s; the delays vary on month timescales).
@@ -432,6 +428,9 @@ class _NoiseFitBase(EreborFit):
             tdi_generation=gs.tdi_gen,
             seed=gs.noise_seed,
             verbose=gs.verbose,
+            orbits=gs.orbits if gs.gpus is None else gs.gpu_orbits,
+            unequal_arm=uses_unequal_arms(gs),
+            wdm_psd_method=gs.wdm_psd_method,
         )
 
     # -- sensitivity backend: thread the per-branch NOISE-MODEL choice onto the
@@ -447,17 +446,10 @@ class _NoiseFitBase(EreborFit):
             gs: The build-time general block (mutated in place).
         """
         validate_coarse_settings(gs, all_source=False)
-        # v8 EXACT noise model (env UNEQUAL_ARM=1): swap the equal-arm
-        # InstrumentNoise for UnequalArmInstrumentNoise + (optionally) the
-        # layer_calibrated WDM PSD method, exactly as all_sources does, via the
-        # shared wire_unequal_arm_psd helper so the two paths stay in lockstep.
         # The psd branch block (self.psd) is the fit-level settings object
-        # created by add_branch at construction; mutating it here is picked up
-        # both by noise_sensitivity_init_kwargs below (the data/likelihood noise
-        # model) and by prepare_branch_settings' later deepcopy (the sampled
-        # model) -- same object, same as resolve_data_source mutates it. Inert
-        # unless UNEQUAL_ARM is set (default False -> standard InstrumentNoise,
-        # bit-identical to before).
+        # created by add_branch at construction; the wiring below mutates it, and
+        # both noise_sensitivity_init_kwargs (the data/likelihood noise model) and
+        # prepare_branch_settings' later deepcopy (the sampled model) read it.
         psd = getattr(self, "psd", None) if "psd" in self._branch_names else None
         if gs.unequal_arm:
             wire_unequal_arm_psd(gs, psd)
@@ -675,8 +667,8 @@ class NoiseSGWBGlobalFit(NoiseOnlyGlobalFit):
             sgwb.priors = {
                 "sgwb": ProbDistContainer(
                     {
-                        0: uniform_dist(-16.0, -9.0),  # log10_A
-                        1: uniform_dist(-1.0, 2.0),  # alpha
+                        0: UniformDistribution(-16.0, -9.0),  # log10_A
+                        1: UniformDistribution(-1.0, 2.0),  # alpha
                     }
                 )
             }
@@ -693,7 +685,7 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     ``<name>_search`` with :func:`~lisatools.globalfit.recipe.build_noise_moves`
     for ``psd``, ``galfor`` and ``sgwb`` (or ``noise`` over psd + galfor with
     ``joint_noise_move``), only for branches present and names the recipe
-    requests; 5 repeats on CPU, the branch's ``num_prop_repeats`` on GPU.
+    requests, each with the branch's ``num_prop_repeats``.
 
     Args:
         recipe (Recipe): The fit's recipe.
@@ -734,12 +726,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
             continue
         if not any(n.startswith(name) for n in requested):
             continue
-        # CPU runs use few repeats (laptop smokes); GPU runs use the branch
-        # settings' num_prop_repeats
-        num_repeats = 5 if gpus is None else None
         search_move, pe_move = build_noise_moves(
-            engine_info, curr, acs, priors,
-            sampled_branches=sampled, num_repeats=num_repeats,
+            engine_info, curr, acs, priors, sampled_branches=sampled,
         )
         stock_moves[f"{name}_pe"] = pe_move
         stock_moves[f"{name}_search"] = search_move

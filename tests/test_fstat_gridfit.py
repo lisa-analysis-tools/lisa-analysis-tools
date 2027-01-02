@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -343,6 +344,39 @@ class SigHetCallFstatTest(unittest.TestCase):
         call = self._call(comp)
         with self.assertRaises(RuntimeError):
             call(self._rows(np.array([9.0e-3])))
+
+    def test_out_of_range_error_names_the_comb(self):
+        # A failure hours into a run must be diagnosable from the log alone.
+        comp = self._Comp()
+        call = self._call(comp)
+        with self.assertRaises(RuntimeError) as cm:
+            call(self._rows(np.array([3.1e-3, 9.0e-3])))
+        msg = str(cm.exception)
+        self.assertIn("[sighet-fstat] candidate f0", msg)
+        for key in ("node_f0[0]", "node_f0[-1]", "spacing", "f0_lims_hz",
+                    "above the comb"):
+            self.assertIn(key, msg)
+
+    def test_midpoint_rows_high_in_a_long_comb_do_not_trip_the_guard(self):
+        # 12mo flagship comb: ~72.5k references at ~2.95e-7 Hz (K=128,
+        # Tobs=3.11e7). np.arange's accumulated delta drifts ~1e-15 Hz by the
+        # top of such a comb, more than the guard's 1e-9 relative slack, so a
+        # row just below a nominal midpoint is bucketed to a node that is
+        # really > spacing/2 away.
+        Tobs, f_lo, f_hi = 3.110e7, 5.5556e-4, 2.1945e-2
+        sp = G.sighet_fstat_ref_margin_hz(128, Tobs)
+        call = G.build_sighet_call_fstat(
+            self._Comp(), None, xp=np, Tobs=Tobs, f0_lims_hz=(f_lo, f_hi),
+            ref_block=512)
+        start = f_lo - sp
+        ks = np.arange(9000, 72000, 701)
+        # 1e-17 Hz either side of the nominal midpoint (well above float noise,
+        # ~4e-18 at 0.02 Hz): the row buckets to the nominal-nearest node, whose
+        # stored position is off by the comb drift. The drift's sign depends on
+        # the (start, step) rounding, so test both sides of the midpoint.
+        mid = start + (ks + 0.5) * sp
+        f0 = np.concatenate([mid - 1e-17, mid + 1e-17])
+        call(self._rows(f0))          # must not raise
 
 
 class PeakSelectionTest(unittest.TestCase):
@@ -718,8 +752,8 @@ class PeakWeightAlphaTest(unittest.TestCase):
     The F-statistic goes like SNR^2, so the historical ``w ~ F`` allocates
     birth draws like SNR^2 -- an SNR-10 source gets 9x fewer attempts than
     an SNR-30 one, which is exactly backwards. alpha interpolates between
-    that (alpha=1, the default and the historical behaviour) and flat
-    (alpha=0 == ``FSTAT_PEAK_WEIGHTING=equal``).
+    that (alpha=1, the default until January 2027) and flat
+    (alpha=0 == ``FSTAT_PEAK_WEIGHTING=equal``). The default is 0.5, as in the long runs.
     """
 
     @staticmethod
@@ -731,7 +765,7 @@ class PeakWeightAlphaTest(unittest.TestCase):
         proposal actually depends on, rather than re-deriving the formula.
         """
         weighting = env.get("FSTAT_PEAK_WEIGHTING", "fstat").strip().lower()
-        alpha = float(env.get("FSTAT_PEAK_WEIGHT_ALPHA", "1.0"))
+        alpha = float(env.get("FSTAT_PEAK_WEIGHT_ALPHA", "0.5"))
         peak_F = np.clip(np.asarray(peak_F, dtype=float), 0.0, None)
         if weighting == "equal" or alpha == 0.0:
             return None
@@ -739,9 +773,18 @@ class PeakWeightAlphaTest(unittest.TestCase):
             return peak_F
         return np.power(peak_F, alpha)
 
-    def test_default_is_bit_identical_to_the_historical_behaviour(self):
+    def test_default_makes_draws_go_like_snr(self):
+        from lisatools.sampling.fstat_gridfit import peak_weight_alpha_env
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FSTAT_PEAK_WEIGHT_ALPHA", None)
+            self.assertEqual(peak_weight_alpha_env(), 0.5)
+            self.assertEqual(peak_weight_alpha_env(epoch=0), 0.5)
+
+    def test_alpha_one_is_the_f_statistic_itself(self):
         F = np.array([26.6, 125.5, 0.0, 900.0])
-        np.testing.assert_array_equal(self._weights(F, {}), F)
+        np.testing.assert_array_equal(
+            self._weights(F, {"FSTAT_PEAK_WEIGHT_ALPHA": "1"}), F)
 
     def test_alpha_zero_is_equal_weighting(self):
         F = np.array([26.6, 125.5, 0.0, 900.0])

@@ -103,10 +103,10 @@ def _stub(**over):
 
 
 class KnobTest(unittest.TestCase):
-    def test_default_off(self):
+    def test_default_axis(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("GB_INMODEL_OBSERVABLE_EIGEN", None)
-            self.assertEqual(_observable_eigen_mode(), "off")
+            self.assertEqual(_observable_eigen_mode(), "axis")
 
     def test_axis_and_full(self):
         for raw, want in (("1", "axis"), ("axis", "axis"),
@@ -117,7 +117,7 @@ class KnobTest(unittest.TestCase):
             ):
                 self.assertEqual(_observable_eigen_mode(), want, raw)
 
-    def test_junk_warns_and_stays_off(self):
+    def test_junk_warns_and_is_the_default(self):
         with mock.patch.dict(
             os.environ, {"GB_INMODEL_OBSERVABLE_EIGEN": "banana"}
         ):
@@ -125,7 +125,7 @@ class KnobTest(unittest.TestCase):
                 "lisatools.globalfit.moves.gbspecialstretch",
                 level="WARNING",
             ):
-                self.assertEqual(_observable_eigen_mode(), "off")
+                self.assertEqual(_observable_eigen_mode(), "axis")
 
 
 class GammaZChainRuleTest(unittest.TestCase):
@@ -286,8 +286,7 @@ class DrawTest(unittest.TestCase):
         poison.__getitem__ = mock.Mock(
             side_effect=AssertionError("table touched with knob off"))
         s._obs_eigen_table = poison
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("GB_INMODEL_OBSERVABLE_EIGEN", None)
+        with mock.patch.dict(os.environ, GB_INMODEL_OBSERVABLE_EIGEN="off"):
             new, factors = s._observable_proposal(
                 coords, None, np.arange(n))
         self.assertEqual(new.shape, coords.shape)

@@ -19,7 +19,11 @@ authors:
     orcid: 'https://orcid.org/0000-0002-7605-5767'
     affiliation: NASA Marshall Space Flight Center
     email: mikekatz04@gmail.com
-repository-code: 'https://github.com/mikekatz04/LISAanalysistools'
+repository-code: 'https://github.com/lisa-analysis-tools/lisa-analysis-tools'
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.10930979
+    description: All versions on Zenodo.
 license: Apache-2.0
 abstract: >-
   Tooling for LISA (Laser Interferometer Space Antenna) data analysis
@@ -27,28 +31,48 @@ abstract: >-
   source-class waveform generators, the LISA global fit pipeline, and
   JAX / CUDA / CPU backends for response and TDI machinery.
 
-# Module-specific references. Each entry's `key` is what classes pass
-# into their `module_references()` list. Keep this list flat (no
-# nesting); new references are appended.
+# Module-specific references. The `abbreviation` of an entry is what classes put
+# into their `module_references()` list (see REFERENCE in lisatools/utils/citations.py).
+# The file has to follow the schema of the Citation File Format, which GitHub and Zenodo read.
 references:
   - type: article
-    key: GlobalFitKatz2024
-    title: "Efficient global fit of the LISA data with the gravitational-wave source population"
+    abbreviation: GlobalFitKatz2024
+    title: "An efficient GPU-accelerated multi-source global fit pipeline for LISA data analysis"
     authors:
       - given-names: Michael L.
         family-names: Katz
+      - given-names: Nikolaos
+        family-names: Karnesis
+      - given-names: Natalia
+        family-names: Korsakova
+      - given-names: Jonathan R.
+        family-names: Gair
+      - given-names: Nikolaos
+        family-names: Stergioulas
     year: 2024
-    note: Placeholder -- update with the canonical global-fit paper when published.
+    identifiers:
+      - type: other
+        value: "arXiv:2405.04690"
   - type: article
-    key: WDMheterodyne
-    title: "WDM-domain heterodyne template likelihoods for LISA"
+    abbreviation: LISAResponseKatz2022
+    title: "Assessing the data-analysis impact of LISA orbit approximations using a GPU-accelerated response model"
     authors:
       - given-names: Michael L.
         family-names: Katz
-    year: 2026
-    note: Placeholder -- chunked-heterodyne paper reference; update when on arXiv.
+      - given-names: Jean-Baptiste
+        family-names: Bayle
+      - given-names: Alvin J. K.
+        family-names: Chua
+      - given-names: Michele
+        family-names: Vallisneri
+    year: 2022
+    journal: "Phys. Rev. D 106, 103001"
+    doi: 10.1103/PhysRevD.106.103001
+    identifiers:
+      - type: other
+        value: "arXiv:2204.06633"
   - type: article
-    key: VerificationBinariesKupfer2024
+    abbreviation: VerificationBinariesKupfer2024
     title: "LISA Galactic Binaries with Astrometry from Gaia DR3"
     authors:
       - given-names: Thomas
@@ -82,5 +106,7 @@ references:
     year: 2024
     journal: "The Astrophysical Journal 963, 100"
     doi: 10.3847/1538-4357/ad2068
-    arxiv: "2302.12719"
-    note: The public table of verification binaries comes from Tables 1 and 2 of this paper (CC BY 4.0).
+    identifiers:
+      - type: other
+        value: "arXiv:2302.12719"
+    notes: The public table of verification binaries comes from Tables 1 and 2 of this paper (CC BY 4.0).

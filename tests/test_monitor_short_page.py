@@ -30,6 +30,7 @@ Pinned here:
 from __future__ import annotations
 
 import contextlib
+import glob
 import importlib.util
 import io
 import json
@@ -653,6 +654,54 @@ class ShortPageCliTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         bm.assert_not_called()
         self.assertTrue(bs.call_args[0][1].endswith("gf_prod_tar_monitor_short.html"))
+
+
+class FullPageWithoutABranchTest(unittest.TestCase):
+    """The full page cannot be drawn without noise or galactic binaries: short page instead."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def _run_with(self, *branches):
+        run = _make_run(self.d)
+        with h5py.File(glob.glob(os.path.join(run, "*testing*.h5"))[0], "a") as f:
+            g = f["global_fit"]
+            g.attrs["branch_names"] = np.array(branches, dtype=h5py.string_dtype())
+            for b in {"psd", "galfor", "gb", "vgb"} - set(branches):
+                for name in (f"inds/{b}", f"chain/{b}", f"sub_backend/{b}"):
+                    if name in g:
+                        del g[name]
+        return run
+
+    def _built(self, run):
+        with self.assertLogs("lisatools.globalfit.monitor", "WARNING") as log:
+            page = mon.build_monitor(run, mojito=self.d)
+        self.assertEqual(page, mon.default_out_path(run))
+        with open(page, encoding="utf-8") as fh:
+            self.assertIn("</html>", fh.read())
+        return "\n".join(log.output)
+
+    def test_binaries_without_noise(self):
+        self.assertIn("this fit has no psd, galfor.", self._built(self._run_with("gb", "vgb")))
+
+    def test_noise_without_binaries(self):
+        self.assertIn("this fit has no gb, vgb.", self._built(self._run_with("psd", "galfor")))
+
+    def test_the_command_line_says_so(self):
+        from lisatools.globalfit.monitor.__main__ import main
+
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main([self._run_with("psd", "galfor")]), 0)
+        self.assertIn("this fit has no gb, vgb.", said.getvalue())
+
+    def test_a_fit_with_all_of_them_gets_the_full_page(self):
+        run = self._run_with("psd", "galfor", "gb", "vgb")
+        with mock.patch.object(mon, "build_monitor_in_process") as full, \
+                mock.patch.object(mon.os, "replace"):
+            mon.build_monitor(run, mojito=self.d)
+        full.assert_called_once()
 
 
 class ShortPageHookTest(unittest.TestCase):

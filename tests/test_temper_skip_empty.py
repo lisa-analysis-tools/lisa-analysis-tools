@@ -150,7 +150,8 @@ def _run_stage(skip: str, ntemps=NTEMPS_T, pattern="sparse"):
     move.nwalkers = nwalkers
     move.num_bands = len(np.asarray(fx["band_edges"])) - 1
     move.band_units = 1           # one pass over every interior band
-    move.time = 1                 # exercise the ladder adaptation too
+    move.time = 1
+    move._ladder_clock = 1                 # exercise the ladder adaptation too
     move._prop_timer = _ProposeTimer()
     move._prop_buffer_cache = {}
 

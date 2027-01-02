@@ -133,11 +133,11 @@ def vgb_fixed_basis(settings) -> list:
 
 
 def _vgb_ndim_default() -> int:
-    """5 for the legacy bases, 6 under VGB_CHIRP_MASS_BASIS=1 (module-level
+    """6 with ``chirp_mass_basis`` (the default), 5 for the older bases (module-level
     named function: the pre-build fit must pickle/deepcopy)."""
     return (
         len(VGB_SAMPLED_BASIS_CHIRP)
-        if env_resolve("VGB_CHIRP_MASS_BASIS", False, bool)
+        if env_resolve("VGB_CHIRP_MASS_BASIS", True, bool)
         else len(VGB_SAMPLED_BASIS_DIST)
     )
 
@@ -497,7 +497,7 @@ class VGBSettings(GBSettings):
         ndim: Sampled dimension: 5 (legacy / distance bases) or 6
             (``chirp_mass_basis``); defaults from ``VGB_CHIRP_MASS_BASIS`` and
             is re-resolved by :func:`prepare_vgb_branch`.
-        ntemps: VGB ladder rungs. Env ``VGB_NTEMPS``. Default 12; launchers 8.
+        ntemps: VGB ladder rungs. Env ``VGB_NTEMPS``. Default 8.
         cap_divisor: Pinned to 1 (no leaf caps on a fixed-dimensional branch).
         cap_stagger: Pinned to ``False``.
         nleaves_min: Catalogue source count (resolved at prep).
@@ -510,8 +510,7 @@ class VGBSettings(GBSettings):
             ``VGB_SAMPLE_DISTANCE``. Default ``True``.
         chirp_mass_basis: Move ``Mc`` from the per-leaf fills to the sampled
             side (6-dim basis; needs ``sample_distance``; a store written in
-            the other basis refuses to resume). Env ``VGB_CHIRP_MASS_BASIS``.
-            Default ``False``; launchers 1.
+            the other basis refuses to resume). Env ``VGB_CHIRP_MASS_BASIS``. Default ``True``.
         ratio_init_width: Chirp basis: additive walker-init width of the
             ``fdot_astro_ratio`` column, as a fraction of
             ``fdot_astro_ratio_max`` (scaled by ``VGB_START_FACTOR``). Env
@@ -534,12 +533,14 @@ class VGBSettings(GBSettings):
             ``True``; launchers ``VGB_SIGHET_INMODEL=1``.
         sighet_nt_layer: Sig-het sparse time-grid size (snapped by GBGPU to a
             divisor of ``Nt``; -1 = auto from ``Tobs``). Env
-            ``SIGHET_NT_LAYER``. Default 64; launchers 180 (9mo) / 240 (12mo).
+            ``SIGHET_NT_LAYER``. Default ``None``: 64 up to three months of data,
+            auto beyond (:func:`~lisatools.globalfit.stock.erebor.gb.default_sighet_nt_layer`);
+            launchers 180 (9mo) / 240 (12mo).
         sighet_n_sparse_fd: Env ``SIGHET_N_SPARSE_FD``. Default 1024.
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
             ``SIGHET_MAX_R``. Default 0.0.
         sighet_n_cp: Sig-het spline control points (-1 = auto, 0 = direct).
-            Env ``SIGHET_N_CP``. Default -1; launchers 256.
+            Env ``SIGHET_N_CP``. Default 256.
         sighet_v3_nodes: V3 ratio-spline nodes (0 = off, -1 = adaptive). Env
             ``SIGHET_V3_NODES``. Default 64.
         sighet_v4_knots: V4 fixed-knot count (0 = off). Env
@@ -551,10 +552,12 @@ class VGBSettings(GBSettings):
         sighet_tukey_alpha: Sig-het reference Tukey alpha (whole observation).
             Env ``SIGHET_TUKEY_ALPHA``. Default 0.01; launchers 0.01.
         sighet_ref_build: Carrier reference source, ``"fd"`` or ``"lookup"``.
-            Env ``SIGHET_REF_BUILD``. Default ``"fd"``; launchers ``lookup``.
+            Env ``SIGHET_REF_BUILD``. Default ``"lookup"``.
         sighet_anchor_engine: Anchor likelihood, ``"chunked"`` or ``"lookup"``
-            (needs the lookup reference). Env ``SIGHET_ANCHOR_ENGINE``. Default
-            ``"chunked"``; launchers ``lookup``.
+            (needs the lookup reference). Env ``SIGHET_ANCHOR_ENGINE``. Default ``"lookup"``.
+        sighet_infomat_engine: How GBGPU builds the information matrix behind the
+            in-model proposal, ``"default"`` or ``"lookup"`` (needs the lookup
+            reference). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"lookup"``.
         lookup_table_path: GB lookup table file. Env ``GB_LOOKUP_TABLE_PATH``.
         lookup_table_dir: GB lookup table directory. Env
             ``GB_LOOKUP_TABLE_DIR``.
@@ -572,7 +575,7 @@ class VGBSettings(GBSettings):
         band_layers: Merge this many consecutive GB-grid sub-bands into one
             VGB band (``L`` WDM layers per band only at
             ``GB_SUBBAND_DIVISOR=1``; production 8 x 1/8-layer sub-bands = one
-            layer per band). Env ``VGB_BAND_LAYERS``. Default 1; launchers 8.
+            layer per band). Env ``VGB_BAND_LAYERS``. Default 8.
         band_edges_mode: ``"uniform"``, ``"get_n"`` or ``"preset"`` (VGB's own
             knob, independent of the GB mode). Env ``VGB_BAND_EDGES_MODE``.
             Default ``"uniform"``.
@@ -599,13 +602,13 @@ class VGBSettings(GBSettings):
     # prepare_vgb_branch re-resolves it from the active basis either way.
     ndim: int = dataclasses.field(default_factory=_vgb_ndim_default)
     # VGB's own tempering ladder size (overrides the GB default)
-    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS", 8, int))
     # LEAF-CAP CELL GRID: ALWAYS 1 for VGB, never the inherited GB value.
     # The cap grid subdivides bands so RJ births cannot stack sources inside
     # one posterior-width cell -- but this branch is FIXED-DIMENSIONAL
     # (nleaves_min == nleaves_max, no RJ, no births, no leaf caps), so the
     # refinement is meaningless here. It is not merely useless: inheriting
-    # GBSettings.cap_divisor (env GB_CAP_DIVISOR, default 8) made the two
+    # GBSettings.cap_divisor (env GB_CAP_DIVISOR, 8 at that time) made the two
     # call sites disagree -- run.py::_branch_cap_edges read the inherited 8
     # and built 45*8=360 cap cells into the VGB state, while
     # recipe.build_vgb_moves initializes on the plain band grid (45) --
@@ -639,14 +642,13 @@ class VGBSettings(GBSettings):
     # ruling, planned for the 6-MONTH run only): Mc moves from the per-leaf
     # fills to the sampled side, fdot stays DERIVED as
     # ``fdot_gr(f0, Mc) * (1 + r)`` exactly like the GB 9-column basis.
-    # Default False keeps the legacy 5-dim distance basis BIT-UNCHANGED so
-    # the live 3-mo/23-mo production runs resume their existing stores;
-    # resuming a store written with the other basis fails loudly (ndim
+    # Without it, acceptance was below 1 %. False is the older 5-dim distance
+    # basis; resuming a store written with the other basis fails loudly (ndim
     # guard in run.py) and points at
     # scripts/fstat_proposal/migrate_vgb_chirp_basis.py. Requires
     # sample_distance.
     chirp_mass_basis: bool = dataclasses.field(
-        default_factory=env_default("VGB_CHIRP_MASS_BASIS", False, bool)
+        default_factory=env_default("VGB_CHIRP_MASS_BASIS", True, bool)
     )
     # Chirp-basis only: fdot_astro_ratio walker-init width as a FRACTION of
     # the ratio prior half-width (fdot_astro_ratio_max). The catalogue ratio
@@ -673,7 +675,7 @@ class VGBSettings(GBSettings):
     # gbspecialstretch). Every half-sweep is an invariant kernel, so this
     # count is a COST knob, not a bias knob -- raise it freely (e.g. to
     # amortize the sig-het per-block reference build across many repeats,
-    # mirroring the GB branch's default of 100).
+    # as the GB branch does).
     num_repeat_proposals: int = dataclasses.field(
         default_factory=env_default("VGB_NUM_REPEAT_PROPOSALS", 1, int)
     )
@@ -706,8 +708,8 @@ class VGBSettings(GBSettings):
         # GB_SIGHET_INMODEL (shared, flips both branches) > True.
         default_factory=_vgb_sighet_inmodel_default
     )
-    sighet_nt_layer: int = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", 64, int)
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
+        default_factory=env_default("SIGHET_NT_LAYER", None, int)
     )
     sighet_n_sparse_fd: int = dataclasses.field(
         default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)
@@ -724,7 +726,7 @@ class VGBSettings(GBSettings):
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
     sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", -1, int)
+        default_factory=env_default("SIGHET_N_CP", 256, int)
     )
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
@@ -770,21 +772,26 @@ class VGBSettings(GBSettings):
         default_factory=env_default("SIGHET_TUKEY_ALPHA", 0.01, float)
     )
     # Same fields, env names and defaults as the GB block.
-    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform, default) or
-    # "lookup" -- read the reference c0 / c1 from the GB WDM lookup table instead
+    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
+    # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
     # (GBGPU >= 84f06bf, ``attach_lookup_reference``: the carrier-only reference is
     # the unit-envelope tone the table stores; ~55x cheaper per reference, scores
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
     sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "fd", str)
+        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
     )
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
-    # (default) or "lookup" (needs sighet_ref_build="lookup"; ~10x cheaper per
+    # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
+    )
+    # Information matrix of the in-model proposal ("lookup" needs
+    # sighet_ref_build="lookup"). Env: SIGHET_INFOMAT_ENGINE, shared with GB.
+    sighet_infomat_engine: str = dataclasses.field(
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
     )
     # The GB lookup table (one table serves both branches: it depends only on the
     # layer duration) -- the GB block's env names, shared like the sighet_* knobs.
@@ -827,7 +834,7 @@ class VGBSettings(GBSettings):
     # to L layers per band. Only bands that actually contain VGB leaves do
     # any work (the band sorter holds real leaves only).
     band_layers: int = dataclasses.field(
-        default_factory=env_default("VGB_BAND_LAYERS", 1, int)
+        default_factory=env_default("VGB_BAND_LAYERS", 8, int)
     )
     # Band-edge mode overrides: VGB reads its OWN env knobs (VGB_BAND_*)
     # so flipping the GB branch to variable-width bands
@@ -896,6 +903,10 @@ class VGBSetup(GBSetup, Citable):
         and ``band_layers > 1`` keeps every ``band_layers``-th edge
         (recomputing ``band_N_vals``, ``f0_lims``, ``num_sub_bands``). An
         explicitly set ``fdot_lims`` (the catalogue-derived VGB box) survives.
+
+        Raises:
+            ValueError: A source outside the grid
+                (:meth:`_check_sources_in_grid`).
         """
         # GBSetup's band init derives fdot_lims from the top band edge; the
         # VGB fdot prior is catalogue-derived in prepare_vgb_branch, so an
@@ -907,6 +918,7 @@ class VGBSetup(GBSetup, Citable):
             self._init_preset_band_structure()
             if _fdot_lims_in is not None:
                 self.fdot_lims = _fdot_lims_in
+            self._check_sources_in_grid()
             return
         super().init_band_structure()
         if _fdot_lims_in is not None:
@@ -933,6 +945,48 @@ class VGBSetup(GBSetup, Citable):
             self.logger.info(
                 "VGB band separations coarsened to %d WDM layers/band "
                 "(VGB_BAND_LAYERS): %d sub-bands.", L, self.num_sub_bands,
+            )
+        self._check_sources_in_grid()
+
+    def _check_sources_in_grid(self) -> None:
+        """Refuse a source that the move would never propose.
+
+        Its ``f0`` is fixed, so it would keep its start values for the whole
+        run. The move proposes in every band, the first and the last too
+        (``VGBSpecialStretchMove.edge_bands_open``), so on a WDM grid only a
+        source outside the grid is refused. In the frequency domain the window
+        of the last band ends at the grid's upper edge
+        (:class:`~lisatools.globalfit.moves.gbbands.SubBandBuffer`), so a
+        source whose template reaches past that edge is refused as well.
+        Nothing is checked before :func:`prepare_vgb_branch` has filled
+        ``fixed_params``.
+
+        Raises:
+            ValueError: Names the sources and the limits of the grid.
+        """
+        if self.fixed_params is None:
+            return
+        from ...moves.gbbands import closed_band_sources
+        from lisatools.domains import WDMSettings
+
+        fixed = np.asarray(self.fixed_params, dtype=float)
+        f0_hz = fixed[:, vgb_fixed_basis(self).index("f0")] * 1e-3
+        edges = np.asarray(self.band_edges, dtype=float)
+        bad = closed_band_sources(f0_hz, edges, edge_bands_open=True)
+        if not isinstance(self.domain_settings, WDMSettings):
+            half_width = 0.5 * np.asarray(self.band_N_vals, dtype=float)[-1] / self.Tobs
+            bad = bad | (f0_hz + half_width > edges[-1])
+        if bad.any():
+            leaves = np.where(bad)[0]
+            raise ValueError(
+                f"{leaves.size} VGB source(s) lie outside the band grid "
+                f"[{edges[0]:.6e}, {edges[-1]:.6e}] Hz and would never be "
+                "proposed: "
+                + ", ".join(f"leaf {i} (f0 = {f0_hz[i]:.6e} Hz)" for i in leaves[:10])
+                + (" ..." if leaves.size > 10 else "")
+                + ". The grid starts and ends at the limits of the data band: "
+                "widen it (general.min_freq / MIN_FREQ, general.max_freq / "
+                "MAX_FREQ)."
             )
 
     def _init_preset_band_structure(self):
@@ -1132,7 +1186,7 @@ class VGBSetup(GBSetup, Citable):
             self.periodic = {"vgb": {"phi0": 2 * np.pi, "psi": np.pi}}
 
         if self.priors is None:
-            from eryn.prior import ProbDistContainer, uniform_dist
+            from eryn.priors import ProbDistContainer, UniformDistribution
 
             if self.sample_distance:
                 # Global uniforms over [dist, phi0, cos_iota, psi, (Mc,) r].
@@ -1196,21 +1250,21 @@ class VGBSetup(GBSetup, Citable):
                         "it or use VGB_SAMPLE_DISTANCE=0."
                     )
                 priors_vgb = {
-                    0: uniform_dist(self.dist_lims[0], self.dist_lims[1]),
-                    1: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    0: UniformDistribution(self.dist_lims[0], self.dist_lims[1]),
+                    1: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    2: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    3: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    2: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    3: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                 }
                 if self.chirp_mass_basis:
                     # Mc ~ U(m_chirp_lims | (0.001, 1.0)) — same form/box
                     # as the GB chirp-mass slot (gb.py use_chirp_mass).
-                    priors_vgb[4] = uniform_dist(_mc_box[0], _mc_box[1])
+                    priors_vgb[4] = UniformDistribution(_mc_box[0], _mc_box[1])
                 # r ~ U[-M, M] in the SAMPLING basis (no in-sampler
                 # Jacobian): induced physical prior at fixed (f0, Mc)
                 # is uniform in fdot — same convention as GB.
                 priors_vgb[_sampled_basis.index("fdot_astro_ratio")] = (
-                    uniform_dist(-_rmax, _rmax)
+                    UniformDistribution(-_rmax, _rmax)
                 )
             else:
                 # Global uniforms over the 5 sampled params. fdot_lims must
@@ -1232,12 +1286,12 @@ class VGBSetup(GBSetup, Citable):
                             "widen VGBSettings.fdot_lims."
                         )
                 priors_vgb = {
-                    0: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    1: uniform_dist(self.fdot_lims[0], self.fdot_lims[1]),
-                    2: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    0: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    1: UniformDistribution(self.fdot_lims[0], self.fdot_lims[1]),
+                    2: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    3: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    4: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    3: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    4: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                 }
             self.priors = {"vgb": ProbDistContainer(priors_vgb)}
 
@@ -1435,8 +1489,8 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     per-leaf columns (``fixed_params``) of the active basis
     (:func:`vgb_sampled_basis` / :func:`vgb_fixed_basis`; ``ndim`` is
     re-resolved to match); sets the fixed-dimensional leaf count and the
-    band structure bounds (one guard band each side — the band machinery
-    never proposes in the first/last band).
+    band structure bounds (a margin of one band each side, cut off at the
+    limits of the data band).
 
     ``data_mode="synthetic"``: the catalogue is read straight from its
     (small) file — no L1 data needed — and the phase/frequency
@@ -1447,13 +1501,14 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     Also fills, when unset, the ``A_lims`` / ``fdot_lims`` / ``phi0_lims`` /
     ``iota_lims`` / ``psi_lims`` boxes around the catalogue, ``t0`` (``None``
     or 0.0 -> ``MOJITO_REFERENCE_TIME`` on mojito data) and ``betas``
-    (``make_ladder(ndim, ntemps)``, ``VGB_NTEMPS`` rungs; a resumed store's
-    ``band_temps`` later wins in ``build_vgb_moves``); always sets
+    (``make_ladder(ndim, ntemps)``, ``VGB_NTEMPS`` rungs; the adapted ladders
+    of a stored run are kept in ``build_vgb_moves``); always sets
     ``tdi_setup`` / ``use_tdi2``, ``initialize_kwargs``, the chirp-basis
     ``additive_start_widths``, and resets ``gb_wdm_comp`` to ``None``. The band runs
     from one guard band below the lowest catalogue ``f0`` to one above the
     highest. Called by ``all_sources`` / the ``vgb`` variant before
-    :class:`VGBSetup` is built.
+    :class:`VGBSetup` is built, whose ``init_band_structure`` refuses a source
+    outside the grid.
 
     Args:
         vgb: The fit-level block copy (mutated in place).
@@ -1607,9 +1662,10 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
         else:
             vgb.t0 = MOJITO_REFERENCE_TIME
 
-    # Band structure bounds from the fixed f0 table, one guard band per
-    # side: run_proposal never proposes in the first/last band, and
-    # GBSetup.init_band_structure's f0_lims are the interior edges.
+    # Band structure bounds from the fixed f0 table, with a margin of one
+    # band per side. The margin is cut off at the limits of the data band, so
+    # the first (or last) band can hold sources: the VGB move proposes there
+    # too (VGBSpecialStretchMove.edge_bands_open).
     f0_hz = rows[:, full_basis.index("f0")] * 1e-3
     from lisatools.domains import WDMSettings
 

@@ -99,9 +99,10 @@ def _set_checkpoint_aside(store, it_now):
     """Move the mid-iteration checkpoint out of the resume's way on a REWIND.
 
     ⚠ WHY THIS IS NOT OPTIONAL (6mo jobs 671/672, 2026-09-30). The resume
-    rule in ``midit_checkpoint.load_for_resume`` is "the checkpoint wins iff
-    it was written at or after the store's stored iteration" -- right for a
-    preempted save, where the checkpoint is the newer truth. After a rewind
+    rule in lisatools before 2.0 is "the checkpoint wins iff it was written
+    at or after the store's stored iteration" -- right for a preempted save,
+    where the checkpoint is the newer truth. Later versions ignore the file.
+    After a rewind
     the store's counter goes DOWN, so a checkpoint from the discarded future
     passes that test and is adopted: both relaunches after the rewind to 47
     started from job 670's mid-iteration state (its iteration-2 checkpoint

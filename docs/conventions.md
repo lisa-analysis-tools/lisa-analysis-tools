@@ -112,10 +112,9 @@ On-disk format `gf_format_version=2` (the cold-chain storage rework):
   dataset from the arrays the sub-state allocates. No separate schema/Spec
   layer — extending a module's storage means extending its sub-state.
 - **Per-branch ladder knobs**: `Settings.ntemps` per branch
-  (code defaults `GB_NTEMPS` 24 / `VGB_NTEMPS` 12 / `MBH_NTEMPS` and
-  `EMRI_NTEMPS` 24 / `SOBBH_NTEMPS` 4 / `PSD_NTEMPS` and `GALFOR_NTEMPS` 12;
-  the 9mo / 12mo launchers set VGB 8, MBH 8, EMRI 12, SOBBH 8; an explicit
-  `betas` array wins). The legacy `NTEMPS` env
+  (defaults `GB_NTEMPS` 24 / `EMRI_NTEMPS`, `PSD_NTEMPS` and `GALFOR_NTEMPS`
+  12 / `VGB_NTEMPS`, `MBH_NTEMPS` and `SOBBH_NTEMPS` 8; an explicit `betas`
+  array wins). The legacy `NTEMPS` env
   var RAISES on stock variants; `erebor.blank` keeps it because simple-API
   branches temper on the engine ladder.
 - **Cold-row consistency is enforced**: every stage entry verifies the main

@@ -29,6 +29,7 @@ import sys
 import h5py
 import numpy as np
 
+from ..sampling.gb_two_groups import two_group_prior
 from .named_transforms import parameter_names, transform_record
 from .store_record import (
     MUST_MATCH,
@@ -416,6 +417,11 @@ def _write_branch(group, write, name, info, backend):
         write(f"{where}/waveform", to_json(waveform), "How the templates are computed, as JSON")
     if "band_edges" in group.get(f"sub_backend/{name}", ()):
         link_record(group, f"{where}/band_edges", f"sub_backend/{name}/band_edges")
+    groups = two_group_prior((setting("priors") or {}).get(name))
+    if groups is not None:
+        write(f"{where}/two_group_prior", groups.record(),
+              "The numbers of the prior on frequency, chirp mass and frequency-derivative ratio",
+              must_match=True)
     if setting("table_record"):
         write_binaries(group, name, setting("table_record"), setting("fixed_params"), write)
 
@@ -736,7 +742,35 @@ def _recipe(run):
     stages = getattr(recipe, "stages", None) or []
     return [{"stage": str(getattr(stage, "name", "")), "kind": str(getattr(stage, "kind", "")),
              "moves": [str(move) for move in stage.move_names()]
-             if hasattr(stage, "move_names") else []} for stage in stages]
+             if hasattr(stage, "move_names") else [], **_steps(recipe, stage)} for stage in stages]
+
+
+def _steps(recipe, stage) -> dict:
+    """The steps that each noise and single-source move of a stage makes in one iteration.
+
+    They are the ``num_prop_repeats`` of the branch, unless the stage declares a number of its own.
+    A search for the best likelihood repeats its moves until nothing improves any more. How often is
+    not known before, so its moves are under ``steps_per_repetition``; the acceptance counts in the
+    store have all steps.
+    """
+    from .moves.globalfitmove import MaxLogLCombineMove
+    from .recipe import iter_move_tree, move_branches
+
+    built = {entry["name"]: entry["adjust"] for entry in getattr(recipe, "recipe", None) or []}
+    step = built.get(getattr(stage, "name", None))
+    own = getattr(step, "pe_repeats", None) or {}
+    moves = list(iter_move_tree(getattr(step, "moves", None)))
+    joint = {id(move) for search in moves if isinstance(search, MaxLogLCombineMove)
+             for move in iter_move_tree(search.moves)}
+    steps = {}
+    for move in moves:
+        if getattr(move, "num_repeats", None) is None or not move_branches(move):
+            continue
+        name = getattr(move, "gf_move_name", None) or getattr(move, "name", type(move).__name__)
+        repeats = id(move) in joint or getattr(move, "max_logl_mode", False)
+        steps.setdefault("steps_per_repetition" if repeats else "steps", {})[str(name)] = int(
+            next((own[b] for b in move_branches(move) if b in own), move.num_repeats))
+    return steps
 
 
 def _fields(value) -> dict:

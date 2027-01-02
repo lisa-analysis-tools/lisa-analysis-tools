@@ -52,8 +52,8 @@ Index conventions:
   that cell's ``[temp, walker, band]`` and ``now_index`` maps sources to
   slots.
 * Band units: the move partitions bands into ``band_units`` classes by
-  ``band % band_units`` (``GB_BAND_UNIT_STRIDE``; stock default 2 = the
-  legacy even/odd parity, the launchers set 9). A unit's cells run
+  ``band % band_units`` (``GB_BAND_UNIT_STRIDE``; stock default 9,
+  2 = the legacy even/odd parity). A unit's cells run
   concurrently; :func:`check_band_support_separation` validates the stride.
   The per-walker start and direction of the class sweep
   (``GB_BAND_UNIT_START_PER_WALKER`` / ``GB_BAND_UNIT_DIR_PER_WALKER``,
@@ -73,7 +73,7 @@ Environment knobs read in this module (code default; launcher value). A
 single value means the 9mo/12mo launchers leave the knob unset or export
 the default:
 
-* ``GB_BAND_WINDOW_STRICT`` (``0``; ``1``): exact sub-band RJ windows
+* ``GB_BAND_WINDOW_STRICT`` (``1``): exact sub-band RJ windows
   (:func:`rj_band_window`).
 * ``GB_ORTHO_SEP_FACTOR`` (``1.0``): safety factor of
   :func:`check_band_support_separation`.
@@ -100,8 +100,9 @@ Knobs that reach this module through constructor arguments (read by the
 stock GB settings or by the move, then passed to :class:`BandSorter` /
 :class:`SubBandBuffer` / :class:`BandScheduler`):
 ``GB_WDM_BAND_SLAB_LAYERS`` (``wdm_band_slab_layers``; stock default 0 =
-auto, launchers 5), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 1),
-``GB_PSD_SHARED_MIRROR`` (stock default off, launchers 1),
+auto, launchers 5), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 0),
+``GB_PSD_SHARED_MIRROR`` (stock default: on where the kernels support it,
+see :func:`resolve_psd_shared_mirror`; launchers 1),
 ``GB_PSD_MIRROR_PARITY_PROPOSES`` (launchers 0) /
 ``GB_PSD_MIRROR_PARITY_ROWS`` (stock default 64),
 ``GB_BUFFER_FIXED_CAPACITY`` (read by the move; ``alloc_capacity``; code
@@ -111,6 +112,7 @@ default and launchers 1) and ``{BRANCH}_TEMPER_CELL_ORDER``
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import time
@@ -253,17 +255,63 @@ def fstat_nm_lane_bounds(n, lanes, weights=None):
     return (n * cw) // int(cw[-1])
 
 
-def _band_window_strict() -> bool:
-    """Return whether ``GB_BAND_WINDOW_STRICT=1`` (code default ``"0"``).
+def open_band_range(num_bands: int, edge_bands_open: bool = False) -> tuple:
+    """``(first, stop)`` of the bands in which a GB-family move proposes and swaps.
 
-    OFF (the code default) reproduces the legacy expression to the bit. ON
-    (set by the 9mo/12mo launchers) makes :func:`rj_band_window` return the
+    The first and the last band are closed for a branch that samples ``f0``:
+    its ``f0`` prior ends at the inner edges ``band_edges[1]`` and
+    ``band_edges[-2]``, so they are guard bands and hold no sources. A branch
+    whose sources have a fixed ``f0`` (the verification binaries) can have a
+    source in them, which nothing else would ever move: with
+    ``edge_bands_open`` every band is open. A grid of one band is always open.
+
+    Args:
+        num_bands (int): Number of bands of the grid.
+        edge_bands_open (bool): The move's ``edge_bands_open``.
+
+    Returns:
+        tuple: ``(first, stop)``, a half-open range of band indices.
+    """
+    nb = int(num_bands)
+    if nb == 1 or edge_bands_open:
+        return 0, nb
+    return 1, nb - 1
+
+
+def closed_band_sources(f0_hz, band_edges, edge_bands_open: bool = False) -> np.ndarray:
+    """Which sources sit where the move never proposes (:func:`open_band_range`).
+
+    Such a source keeps its start values for the whole run while its template
+    stays subtracted, and nothing in the chain says so. Called when a run is
+    set up: an error for a source with a fixed ``f0`` (``VGBSetup``), a warning
+    for a source that samples ``f0`` (``recipe.build_gb_moves``).
+
+    Args:
+        f0_hz (array-like): Source frequencies (Hz).
+        band_edges (array-like): ``(num_bands + 1,)`` ascending band edges (Hz).
+        edge_bands_open (bool): The move's ``edge_bands_open``.
+
+    Returns:
+        np.ndarray: Bool mask, shape of ``f0_hz``: True in a closed band or
+        outside the grid.
+    """
+    edges = np.asarray(band_edges, dtype=float)
+    first, stop = open_band_range(edges.shape[0] - 1, edge_bands_open)
+    # the band rule of BandSorter
+    band = np.searchsorted(edges, np.asarray(f0_hz, dtype=float), side="right") - 1
+    return (band < first) | (band >= stop)
+
+
+def _band_window_strict() -> bool:
+    """Return whether ``GB_BAND_WINDOW_STRICT=1`` (the default, also of the launchers).
+
+    ON makes :func:`rj_band_window` return the
     EXACT sub-band, so the only N/4 widening left anywhere is the in-model
     bin gate in ``_run_in_model_repeats`` -- which is already expressed in
-    the MOVE's df. See that function's docstring for why this matters. Read
-    on every call.
+    the MOVE's df. OFF (the default until January 2027) has an error of units and
+    leaves the window open. See that function's docstring. Read on every call.
     """
-    return os.environ.get("GB_BAND_WINDOW_STRICT", "0") == "1"
+    return os.environ.get("GB_BAND_WINDOW_STRICT", "1") == "1"
 
 
 def rj_band_window(band_edges, band_N_vals, band_inds, df, is_rj):
@@ -745,8 +793,7 @@ class BandScheduler:
 
     Attributes:
         cell_specials (xp.ndarray): ``(n_cells,)`` special index of each
-            cell, in staging order. Written once; see the note in
-            ``__init__`` on vertical-swap relabels.
+            cell, in staging order; :meth:`relabel_slots` changes it.
         cell_counts (xp.ndarray): ``(n_cells,)`` finish budget of each cell.
         cell_run (xp.ndarray): ``(n_cells,)`` picks consumed so far.
         slot_cell (xp.ndarray): ``(n_slots,)`` cell position held by each
@@ -799,24 +846,8 @@ class BandScheduler:
             order = xp.lexsort(xp.stack((temp, walker, band)))
         else:
             order = xp.argsort(counts)
-        # ⚠ WRITTEN ONCE, NEVER RE-SYNCED. ``exchange_cell_labels_batch``
-        # relabels the SORTER's sources (special_band_inds / temp_inds /
-        # walker_inds) and touches neither this array nor ``slot_cell``,
-        # so after an accepted vertical swap ``slot_specials[S]`` still
-        # names the slot's OLD label while the sources sitting in that
-        # slot carry the new one. The SET of labels is unchanged -- a
-        # swap exchanges two labels both already present -- so lookups
-        # BY LABEL still resolve; it is the slot -> label ASSOCIATION
-        # that goes stale.
-        #
-        # Acquitted as the cause of the job-662 cold over-credit
-        # (2026-09-28): that error is uncorrelated with accepted swaps
-        # and appears in units with zero of them, and the picked-row
-        # sweep has always relabelled this way while job 643 measured a
-        # clean 0.02. Recorded because nobody had written it down, and
-        # because whether advance() / refill / the all-rungs residency
-        # lookup actually depend on the association is an open question,
-        # not a settled one.
+        # A vertical swap changes labels: the sorter's at once, those here
+        # once per in-model block (:meth:`relabel_slots`).
         self.cell_specials = uni[order]
         self.cell_counts = counts[order]
         self.cell_run = xp.zeros_like(self.cell_counts)
@@ -861,11 +892,12 @@ class BandScheduler:
             # Initial staging is column-aligned too: take WHOLE columns
             # while they fit. A buffer narrower than one column cannot host
             # a vertical pair at all, so in that case fall back to the
-            # per-cell packing rather than stage nothing.
+            # per-cell packing rather than stage nothing. The same when the
+            # slots of these first columns would be too few for a later one.
             _sizes = self._col_end - self._col_start
             _cum = xp.cumsum(_sizes)
             _fit = int((_cum <= int(n_subbands)).sum())
-            if _fit >= 1:
+            if _fit >= 1 and int(_cum[_fit - 1]) >= int(_sizes.max()):
                 n_slots = int(_cum[_fit - 1])
                 self._next_col = _fit
             else:
@@ -881,6 +913,18 @@ class BandScheduler:
         """Map special indices to cell positions."""
         pos = self.xp.searchsorted(self._specials_sorted, specials, side="left")
         return self._lookup_order[pos]
+
+    def knows(self, specials):
+        """Whether each label belongs to a cell of this unit's list, staged or not.
+
+        Args:
+            specials (xp.ndarray): Special indices, any shape.
+
+        Returns:
+            xp.ndarray: bool, same shape.
+        """
+        pos = self.xp.searchsorted(self._specials_sorted, specials, side="left")
+        return self._specials_sorted[self.xp.minimum(pos, self.n_cells - 1)] == specials
 
     @property
     def n_slots(self) -> int:
@@ -949,7 +993,8 @@ class BandScheduler:
 
         Under column-atomic staging a column retires only when all its
         active slots are finished, and only whole pending columns are
-        staged.
+        staged. A pending column that needs more slots than are free waits;
+        the free slots are off until then, and count again in later calls.
 
         Args:
             frozen_specials (xp.ndarray, optional): Special indices of cells
@@ -1006,13 +1051,17 @@ class BandScheduler:
         if n_finished == 0:
             return xp.zeros(0, dtype=int), xp.zeros(0, dtype=int)
 
-        finished_slots = xp.arange(self.n_slots)[finished]
+        # The slots that are off are free too: the column that comes next did
+        # not fit into them before. (Until 2026-12-31 they stayed off, and the
+        # unit could end before its last columns were staged.)
+        free_slots = xp.arange(self.n_slots)[finished | ~self.slot_active]
+        n_free = int(free_slots.shape[0])
 
         if self.column_atomic:
             # Stage WHOLE columns into the freed slots -- never a partial
             # one, for the same reason. Columns are contiguous in
             # cell_specials, so this is a slice.
-            _room, _take = n_finished, 0
+            _room, _take = n_free, 0
             while self._next_col + _take < self.n_cols:
                 _c = self._next_col + _take
                 _sz = int(self._col_end[_c] - self._col_start[_c])
@@ -1031,54 +1080,45 @@ class BandScheduler:
             n_replace = int(new_cells.shape[0])
         else:
             n_pending = self.n_cells - self._next_cell
-            n_replace = min(n_finished, n_pending)
+            n_replace = min(n_free, n_pending)
             new_cells = self._next_cell + xp.arange(n_replace)
             self._next_cell += n_replace
 
-        inds_fill = finished_slots[:n_replace]
+        inds_fill = free_slots[:n_replace]
         self.slot_cell[inds_fill] = new_cells
 
         # slots beyond the replacements retire
-        self.slot_active[finished_slots[n_replace:]] = False
+        self.slot_active[inds_fill] = True
+        self.slot_active[free_slots[n_replace:]] = False
         return inds_fill, self.cell_specials[new_cells]
 
     def relabel_slots(self, slots, new_specials) -> None:
-        """Follow a vertical rung swap: slot ``slots[k]`` now holds the model
+        """Follow a vertical rung swap: the cell in slot ``slots[k]`` is now
         labelled ``new_specials[k]``.
 
-        The in-model vertical sweep (2026-08-18) is a pure RELABEL -- the
-        slab stays in its slot, the cell's sources take the partner cell's
-        (temperature) label. This scheduler tracks per-CELL run/finish
-        budgets by label and per-SLOT occupancy by cell position, so after
-        a swap both must follow the model: the label's counters become the
-        counters of the model that now carries it (a permutation among the
-        swapped cells, exact) and the slot points at that label's cell.
-        Without this, ``record_picks`` on the new label credited the wrong
-        model and ``advance`` retired slots on the wrong budget (2026-09-10).
-        Labels that did not change are a no-op.
+        The in-model vertical sweep is a pure RELABEL: the slab stays in its
+        slot and the cell's sources take the (temperature) label of the partner
+        cell. The cell keeps its place in this scheduler too, with its counts,
+        and only its label changes. Without this ``record_picks`` credited the
+        wrong cell and ``advance`` retired slots on the wrong budget
+        (2026-09-10).
+
+        A label may be new to this scheduler: that of a rung that was empty and
+        had no cell of its own. All cells of a pass belong into ONE call,
+        otherwise two of them carry one label in between.
 
         Args:
-            slots (xp.ndarray): Buffer slot positions whose label changed.
-            new_specials (xp.ndarray): New special index of each slot.
+            slots (xp.ndarray): Buffer slot positions.
+            new_specials (xp.ndarray): Special index of each slot from now on.
         """
         xp = self.xp
         slots = xp.asarray(slots)
-        new_specials = xp.asarray(new_specials)
         if int(slots.shape[0]) == 0:
             return
-        p_old = self.slot_cell[slots]
-        p_new = self._cells_of(new_specials)
-        changed = p_old != p_new
-        if not bool(changed.any()):
-            return
-        p_old, p_new, slots = p_old[changed], p_new[changed], slots[changed]
-        run = self.cell_run.copy()
-        counts = self.cell_counts.copy()
-        run[p_new] = self.cell_run[p_old]
-        counts[p_new] = self.cell_counts[p_old]
-        self.cell_run = run
-        self.cell_counts = counts
-        self.slot_cell[slots] = p_new
+        self.cell_specials = self.cell_specials.copy()
+        self.cell_specials[self.slot_cell[slots]] = xp.asarray(new_specials)
+        self._lookup_order = xp.argsort(self.cell_specials)
+        self._specials_sorted = self.cell_specials[self._lookup_order]
 
 
 class _ShardHolderView:
@@ -3751,6 +3791,66 @@ class _PsdParityHolder:
         return getattr(self._parent, name)
 
 
+def resolve_psd_shared_mirror(value, basis_settings, gb_wdm_comp):
+    """Decide whether a sub-band buffer reads the inverse PSD from the shared mirror.
+
+    The mirror is one replica per device of the walkers' inverse covariance,
+    in place of a copy in every buffer slot. Results are identical; the memory
+    is not.
+
+    Args:
+        value (bool, optional): ``None`` = use the mirror wherever it works.
+            ``True`` = use it, and raise where it does not work. ``False`` =
+            keep a copy per slot.
+        basis_settings: Domain settings of the buffer.
+        gb_wdm_comp: WDM computation object of the buffer (``None`` off WDM).
+
+    Returns:
+        bool: Whether to use the mirror.
+
+    Raises:
+        NotImplementedError: ``value`` is ``True`` and the data are not in the
+            WDM basis, or the backend is JAX.
+        RuntimeError: ``value`` is ``True`` and the installed GBGPU was built
+            without the kernel arguments the mirror needs.
+    """
+    if value is not None and not value:
+        return False
+
+    inner = getattr(gb_wdm_comp, "chunked", gb_wdm_comp)
+    if not isinstance(basis_settings, WDMSettings):
+        error = NotImplementedError(
+            "GB_PSD_SHARED_MIRROR=1 is WDM-only (production basis); the "
+            "FD sub-band buffers keep per-slot invC storage.")
+    elif str(getattr(getattr(inner, "backend", None), "name", "")).endswith("_jax"):
+        error = NotImplementedError(
+            "GB_PSD_SHARED_MIRROR=1 is not available on the JAX backend "
+            "(its chunked-het kernels keep the per-slot invC layout).")
+    elif not getattr(type(inner), "_PSD_MIRROR_KERNELS", False):
+        error = RuntimeError(
+            "GB_PSD_SHARED_MIRROR=1 but the WDM computation class "
+            f"{type(inner).__name__} does not carry the shared-psd "
+            "mirror kernel args (_PSD_MIRROR_KERNELS is False): rebuild "
+            "GBGPU against the current LAT lat_chunked_het_kernels.hh.")
+        if value is None and inner is not None:
+            _warn_no_mirror_kernels(type(inner).__name__)
+    else:
+        return True
+
+    if value is None:
+        return False
+    raise error
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_no_mirror_kernels(class_name):
+    """Say once per class that the per-slot layout is used for want of kernels."""
+    logger.warning(
+        "The GB buffers keep a copy of the inverse PSD in every slot, which "
+        "takes several times more memory: %s has no kernels for the shared "
+        "mirror. Rebuild GBGPU against this lisatools.", class_name)
+
+
 class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
     """Per-(temp, walker, band) scratch buffers for the GB special moves.
 
@@ -3846,8 +3946,9 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         alloc_capacity: Fixed slot capacity (``>= num_bands_now``); default
             ``None`` allocates exactly ``num_bands_now`` slots.
         psd_shared_mirror: Read the inverse PSD from the parent's
-            per-device replica instead of per-slot copies (WDM only).
-            Default ``False``.
+            per-device replica instead of per-slot copies (WDM only). ``None``
+            = wherever that works, ``True`` = raise where it does not (see
+            :func:`resolve_psd_shared_mirror`). Default ``False``.
         psd_mirror_parity_proposes: Number of unit fills the mirror parity
             gate stays armed. Default ``0`` (off).
         psd_mirror_parity_rows: Rows sampled per parity check. Default ``64``.
@@ -3970,7 +4071,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         wdm_band_slab_layers: Optional[int] = None,
         wdm_slab_guard_layers: int = 1,
         alloc_capacity: Optional[int] = None,
-        psd_shared_mirror: bool = False,
+        psd_shared_mirror: Optional[bool] = False,
         psd_mirror_parity_proposes: int = 0,
         psd_mirror_parity_rows: int = 64,
         *args,
@@ -4135,8 +4236,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
             )
         self._basis_settings = basis_settings
 
-        # Shared-psd MIRROR (2026-09-09; ``GB_PSD_SHARED_MIRROR``, default
-        # OFF). OFF: every slot stores its own invC slab, copied out of the
+        # Shared-psd MIRROR (2026-09-09; ``GB_PSD_SHARED_MIRROR``). OFF: every slot stores its own invC slab, copied out of the
         # parent ACA's per-walker plane on every unit fill (today's layout,
         # byte-for-byte). ON: no per-slot invC at all -- each device holds ONE
         # replica of the parent's plane (``AnalysisContainerArray
@@ -4145,10 +4245,11 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         # (``slab_min_f``), and the chunked-het kernels / sig-het builds index
         # the replica by (row, absolute layer). Values, dtype and time axis
         # are untouched: deduplication of COPIES only. The template twin's
-        # never-read invC copy disappears too. Hard-fails (never a silent
-        # per-slot fallback) on FD, on JAX and on a wheel whose kernels lack
-        # the mirror args.
-        self._psd_shared_mirror = bool(psd_shared_mirror)
+        # never-read invC copy disappears too. FD, JAX and a wheel whose
+        # kernels lack the mirror args cannot do it: an explicit True raises
+        # there, None (the stock default) keeps the per-slot layout.
+        self._psd_shared_mirror = resolve_psd_shared_mirror(
+            psd_shared_mirror, self._basis_settings, self.gb_wdm_comp)
         self._psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self._psd_mirror_parity_rows = int(psd_mirror_parity_rows)
         self._psd_mirror_bound_version = None
@@ -4156,24 +4257,6 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         self._psd_mirror_parity = False
         # Armed-check counter (double-fire guard; see _psd_mirror_parity_check)
         self._psd_mirror_parity_ncheck = 0
-        if self._psd_shared_mirror:
-            if not isinstance(self._basis_settings, WDMSettings):
-                raise NotImplementedError(
-                    "GB_PSD_SHARED_MIRROR=1 is WDM-only (production basis); the "
-                    "FD sub-band buffers keep per-slot invC storage.")
-            _comp = self.gb_wdm_comp
-            _inner = getattr(_comp, "chunked", _comp)
-            if _inner is None or not getattr(type(_inner), "_PSD_MIRROR_KERNELS", False):
-                raise RuntimeError(
-                    "GB_PSD_SHARED_MIRROR=1 but the WDM computation class "
-                    f"{type(_inner).__name__} does not carry the shared-psd "
-                    "mirror kernel args (_PSD_MIRROR_KERNELS is False): rebuild "
-                    "GBGPU against the current LAT lat_chunked_het_kernels.hh.")
-            if str(getattr(getattr(_inner, "backend", None), "name", "")).endswith("_jax"):
-                raise NotImplementedError(
-                    "GB_PSD_SHARED_MIRROR=1 is not available on the JAX backend "
-                    "(its chunked-het kernels keep the per-slot invC layout).")
-
         # Build the per-cell AnalysisContainers and initialise *ourselves* as
         # the AnalysisContainerArray that owns them. On the WDM path the ACA
         # layout metadata (``data_length = Nf_active * Nt_active``,
@@ -4691,8 +4774,8 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
 
         This is what ``wdm_band_slab_layers=0`` (auto) resolves to;
         ``check_wdm_band_slab.py`` prints it alongside a measured
-        leakage estimate. The stock GB default ``GB_WDM_BAND_SLAB_LAYERS=0``
-        takes this path; the 9mo/12mo launchers set an explicit 5.
+        leakage estimate. The stock GB fits take this path with no guard;
+        the launchers state the 5 layers it gives for the long runs.
 
         Args:
             band_edges (array-like): ``(num_bands + 1,)`` band edges (Hz).
@@ -6436,6 +6519,36 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         psd_buf[inds_fill] = psd_vals
         del inds_get_psd
 
+    #: ``(slots,)`` likelihood of each slot without the sources of its cell,
+    #: see :meth:`measure_bare_slabs`; ``None`` until that is asked for.
+    bare_ll = None
+
+    def measure_bare_slabs(self, slots) -> None:
+        """Note ``-<d|d>/2`` of freshly filled slots before a source goes in.
+
+        This is the total of an empty cell, and it is the same for every rung
+        of a (walker, band) until the band unit closes: the window is copied
+        from the parent residual of the WALKER, which has no temperature axis
+        and is written only when a unit opens and closes. What neighbouring
+        bands leave in the window is therefore in it for all rungs alike, and
+        another band of the same walker writes to slots of its own only. So one
+        slot per (walker, band) is measured, and the number also holds for the
+        rungs that have no slot (the vertical swaps need it for those).
+
+        Args:
+            slots (xp.ndarray): Slots just filled by
+                :meth:`fill_buffer_residual_and_psd_from_acs`.
+        """
+        xp = self.xp
+        if self.bare_ll is None:
+            self.bare_ll = xp.full(int(self._n_slots_alloc), xp.nan)
+        combos = self.unique_band_combos[slots]
+        _, first, ladder = xp.unique(
+            combos[:, 1] * len(self.band_edges) + combos[:, 2],
+            return_index=True, return_inverse=True)
+        self.bare_ll[slots] = self.band_likelihoods(
+            source_only=True, slots=slots[first])[ladder]
+
     def _get_fill_buffer_ind_map(
         self, acs: AnalysisContainerArray, inds_fill: Optional[cp.ndarray] = None, is_psd: bool = False
     ) -> Tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
@@ -6844,7 +6957,7 @@ class BandSorter(LISAToolsParallelModule):
         wdm_slab_guard_layers: int = 1,
         opt_snr_rej_samp_limit=5.0,
         snr_rej_detected: bool = False,
-        psd_shared_mirror: bool = False,
+        psd_shared_mirror: Optional[bool] = False,
         psd_mirror_parity_proposes: int = 0,
         psd_mirror_parity_rows: int = 64,
         source_uid: Optional[np.ndarray] = None,
@@ -6873,7 +6986,7 @@ class BandSorter(LISAToolsParallelModule):
         # GB_PSD_MIRROR_PARITY_PROPOSES / GB_PSD_MIRROR_PARITY_ROWS): plain
         # scalars forwarded to every SubBandBuffer built in get_buffer; the
         # copy-constructor loop below carries them like the clamp above.
-        self.psd_shared_mirror = bool(psd_shared_mirror)
+        self.psd_shared_mirror = psd_shared_mirror
         self.psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
 
@@ -7247,9 +7360,19 @@ class BandSorter(LISAToolsParallelModule):
             a = xp.asarray(v).reshape(-1)
             return a if int(a.shape[0]) == n else xp.broadcast_to(a, (n,))
 
-        ta, tb = _wide(temps_a), _wide(temps_b)
-        wa, wb = _wide(walkers_a), _wide(walkers_b)
+        self._defer_relabel(
+            xp.concatenate([sa, sb]), xp.concatenate([sb, sa]),
+            xp.concatenate([_wide(temps_b), _wide(temps_a)]),
+            xp.concatenate([_wide(walkers_b), _wide(walkers_a)]))
 
+    def _defer_relabel(self, specials_from, specials_to, temps_to,
+                       walkers_to) -> None:
+        """Compose one :meth:`relabel_cells_batch` into the open window. O(K)."""
+        st = self._deferred_labels
+        xp = self.xp
+        n = int(specials_from.shape[0])
+        if n == 0:
+            return
         uni = st["uni"]
         m = int(uni.shape[0])
         if m == 0:
@@ -7262,30 +7385,23 @@ class BandSorter(LISAToolsParallelModule):
         # band assert the immediate path runs under GB_INDEX_ASSERTS -- no
         # table scan, so it can stay armed whenever that knob is.
         if _index_asserts():
-            st["bad"] += (sa % _SPECIAL_INDEX_BASE
-                          != sb % _SPECIAL_INDEX_BASE).sum()
+            st["bad"] += (specials_from % _SPECIAL_INDEX_BASE
+                          != specials_to % _SPECIAL_INDEX_BASE).sum()
 
-        j_a = xp.clip(xp.searchsorted(uni, sa), 0, m - 1)
-        j_b = xp.clip(xp.searchsorted(uni, sb), 0, m - 1)
+        j_from = xp.clip(xp.searchsorted(uni, specials_from), 0, m - 1)
+        j_to = xp.clip(xp.searchsorted(uni, specials_to), 0, m - 1)
         # membership: accumulate on device, surface at the flush (a sync
         # here would reintroduce exactly the per-event stall being removed)
-        st["bad"] += (uni[j_a] != sa).sum() + (uni[j_b] != sb).sum()
+        st["bad"] += ((uni[j_from] != specials_from).sum()
+                      + (uni[j_to] != specials_to).sum())
 
-        # slots currently carrying the two labels
-        i_a = st["pos"][j_a]
-        i_b = st["pos"][j_b]
-
-        st["cur"][i_a] = sb
-        st["cur_t"][i_a] = tb
-        st["cur_w"][i_a] = wb
-        st["cur"][i_b] = sa
-        st["cur_t"][i_b] = ta
-        st["cur_w"][i_b] = wa
-        st["dirty"][i_a] = True
-        st["dirty"][i_b] = True
-        # label uni[j_b] now sits in slot i_a, and uni[j_a] in slot i_b
-        st["pos"][j_b] = i_a
-        st["pos"][j_a] = i_b
+        # the slots that carry the old labels now, read before any write
+        i = st["pos"][j_from]
+        st["cur"][i] = specials_to
+        st["cur_t"][i] = temps_to
+        st["cur_w"][i] = walkers_to
+        st["dirty"][i] = True
+        st["pos"][j_to] = i
         st["n_pending"] += 1
 
     def _assert_cell_labels_flushed(self, where: str) -> None:
@@ -7416,29 +7532,25 @@ class BandSorter(LISAToolsParallelModule):
         self.temp_inds[keep_b] = temp_a
         self.walker_inds[keep_b] = walkers_a[take_b]
 
-    def exchange_cell_labels_batch(self, specials_a, temps_a, walkers_a,
-                                   specials_b, temps_b, walkers_b,
-                                   bands=None) -> None:
-        """Vectorized pairwise exchange for K DISJOINT cell pairs.
+    def relabel_cells_batch(self, specials_from, specials_to, temps_to,
+                            walkers_to, bands=None) -> None:
+        """Move the labels of K cells at once: any permutation of them.
 
-        Semantically identical to K sequential
-        :meth:`exchange_cell_labels` calls with single-cell sets --
-        ``specials_a[k]``'s sources take labels ``(temps_b[k],
-        walkers_b[k], specials_b[k])`` and vice versa -- PROVIDED the 2K
-        cells are pairwise disjoint (each cell in at most one pair). The
-        vertical sweep's cold-rung parity selection and the tempering
-        chunk grid both guarantee that.
+        Every source in cell ``specials_from[k]`` gets the labels
+        ``(temps_to[k], walkers_to[k], specials_to[k])``. The cells of
+        ``specials_from`` are distinct and ``specials_to`` holds the same
+        cells in another order; an empty cell matches no source. The vertical
+        pass (:meth:`GBSpecialBase._vertical_swap_sweep`) moves whole ladders
+        this way.
 
-        WHY (orchestration audit 2026-08-27): the per-pair loop cost 2
-        full-table ``isin`` + 2 ``int()`` syncs + 2 assert syncs PER
-        ACCEPTED SWAP (~51 of the 70 ms/repeat-step). This does ONE
-        membership pass for all pairs. The per-call band assert is gated
-        behind ``GB_INDEX_ASSERTS`` -- the block-end
+        WHY AT ONCE (orchestration audit 2026-08-27): one call of
+        :meth:`exchange_cell_labels` per accepted swap cost 2 full-table
+        ``isin`` + 2 ``int()`` syncs + 2 assert syncs each (~51 of the 70
+        ms/repeat-step). This does ONE membership pass over the table, or, with
+        a deferred window open (:meth:`begin_cell_label_window`), none until
+        the flush; the observable end state is identical. The band assert is
+        gated behind ``GB_INDEX_ASSERTS`` -- the block-end
         ``special_index_check`` remains the standing regression alarm.
-
-        With a deferred window open (:meth:`begin_cell_label_window`) this
-        composes into the window instead and the table is untouched until
-        the flush; the observable end state is identical.
 
         ⚠ THIS DOES NOT TOUCH THE SCHEDULER. Only the sorter's
         ``special_band_inds`` / ``temp_inds`` / ``walker_inds`` move.
@@ -7447,51 +7559,34 @@ class BandSorter(LISAToolsParallelModule):
         ``scheduler.slot_specials[S]`` names the slot's OLD label while
         the sources in that slot carry the new one. A caller needing the
         current slot -> label association must maintain it itself: the
-        cell-ll bracket does (``spec`` re-pointed and the whole bracket
-        traded, in both vertical sweeps), and the all-rungs sweep
-        carries its own ``ar_slot`` map permuted on accept for exactly
+        cell-ll bracket does (handed over with the label), and the block's
+        table carries its own ``ar_slot`` map permuted on accept for exactly
         this reason. See the note at ``cell_specials`` for why this is
         recorded rather than fixed.
 
         Args:
-            specials_a (xp.ndarray): ``(K,)`` special indices of one side.
-            temps_a (xp.ndarray): ``(K,)`` rung labels of that side.
-            walkers_a (xp.ndarray): ``(K,)`` walker labels of that side.
-            specials_b (xp.ndarray): ``(K,)`` special indices of the partners.
-            temps_b (xp.ndarray): ``(K,)`` rung labels of the partners.
-            walkers_b (xp.ndarray): ``(K,)`` walker labels of the partners.
-            bands (xp.ndarray, optional): ``(K,)`` band of each pair, checked
+            specials_from (xp.ndarray): ``(K,)`` special indices, all different.
+            specials_to (xp.ndarray): ``(K,)`` the same cells, permuted.
+            temps_to (xp.ndarray): ``(K,)`` rung labels of ``specials_to``.
+            walkers_to (xp.ndarray): ``(K,)`` walker labels of ``specials_to``.
+            bands (xp.ndarray, optional): ``(K,)`` band of each cell, checked
                 only with ``GB_INDEX_ASSERTS=1``.
         """
+        if int(specials_from.shape[0]) == 0:
+            return
         if self._deferred_labels is not None:
-            self._defer_exchange(specials_a, temps_a, walkers_a,
-                                 specials_b, temps_b, walkers_b)
+            self._defer_relabel(specials_from, specials_to, temps_to, walkers_to)
             return
         xp = self.xp
-        src = xp.concatenate(
-            [xp.asarray(specials_a).flatten(),
-             xp.asarray(specials_b).flatten()])
-        if int(src.shape[0]) == 0:
-            return
-        dst_spec = xp.concatenate(
-            [xp.asarray(specials_b).flatten(),
-             xp.asarray(specials_a).flatten()])
-        dst_temp = xp.concatenate(
-            [xp.asarray(temps_b).flatten(), xp.asarray(temps_a).flatten()])
-        dst_walk = xp.concatenate(
-            [xp.asarray(walkers_b).flatten(),
-             xp.asarray(walkers_a).flatten()])
-        order = xp.argsort(src)
-        keep = xp.isin(self.special_band_inds, src)
+        order = xp.argsort(specials_from)
+        keep = xp.isin(self.special_band_inds, specials_from)
         take = order[xp.searchsorted(
-            src[order], self.special_band_inds[keep], side="left")]
+            specials_from[order], self.special_band_inds[keep], side="left")]
         if bands is not None and _index_asserts():
-            bb = xp.concatenate(
-                [xp.asarray(bands).flatten(), xp.asarray(bands).flatten()])
-            assert xp.all(self.band_inds[keep] == bb[take])
-        self.special_band_inds[keep] = dst_spec[take]
-        self.temp_inds[keep] = dst_temp[take]
-        self.walker_inds[keep] = dst_walk[take]
+            assert xp.all(self.band_inds[keep] == bands[take])
+        self.special_band_inds[keep] = specials_to[take]
+        self.temp_inds[keep] = temps_to[take]
+        self.walker_inds[keep] = walkers_to[take]
 
     @property
     def N_vals(self) -> np.ndarray:
@@ -7634,7 +7729,8 @@ class BandSorter(LISAToolsParallelModule):
 
     def get_buffer(
         self, acs, special_indices_unique, inds_fill=None, buffer_obj=None,
-        allow_resize: bool = False, timer=None, fill_slots=None, **kwargs
+        allow_resize: bool = False, timer=None, fill_slots=None, measure_bare=False,
+        **kwargs
     ) -> SubBandBuffer:
         """Build or rebind a :class:`SubBandBuffer` for these cells.
 
@@ -7680,6 +7776,9 @@ class BandSorter(LISAToolsParallelModule):
                 ``False``.
             timer (_ProposeTimer, optional): Timer for the sub-spans above.
             fill_slots (xp.ndarray, optional): See above.
+            measure_bare (bool, optional): Note the likelihood of the empty
+                slots before the sources go in
+                (:meth:`SubBandBuffer.measure_bare_slabs`). Default ``False``.
             **kwargs: Extra :class:`SubBandBuffer` constructor arguments for a
                 fresh build (e.g. ``use_template_arr``, ``alloc_capacity``).
 
@@ -7767,8 +7866,8 @@ class BandSorter(LISAToolsParallelModule):
                         self, "opt_snr_rej_samp_limit", 5.0),
                     snr_rej_detected=getattr(
                         self, "snr_rej_detected", False),
-                    psd_shared_mirror=bool(getattr(
-                        self, "psd_shared_mirror", False)),
+                    psd_shared_mirror=getattr(
+                        self, "psd_shared_mirror", False),
                     psd_mirror_parity_proposes=int(getattr(
                         self, "psd_mirror_parity_proposes", 0)),
                     psd_mirror_parity_rows=int(getattr(
@@ -7843,6 +7942,9 @@ class BandSorter(LISAToolsParallelModule):
                 buffer_obj.fill_buffer_residual_and_psd_from_acs(
                     acs, inds_fill=slab_fill
                 )
+        if measure_bare and int(slab_fill.shape[0]) > 0:
+            with _tspan(timer, "buffill_bare"):
+                buffer_obj.measure_bare_slabs(slab_fill)
         buffer_obj.parent_acs = acs
         # includes sources in these sub-bands that are no longer getting proposals
         coords_to_inject = self.main_band_sorter.coords[sources_inject_now_map].copy()
@@ -8012,8 +8114,8 @@ class BandSorter(LISAToolsParallelModule):
         empty, so the caller can fall back to computing factors directly.
 
         This is the shared-table route of ``_ensure_proposal_tables``, taken
-        when ``GB_INFOMAT_PER_BLOCK`` is off (its code default); the
-        9mo/12mo launchers set ``GB_INFOMAT_PER_BLOCK=1`` and never build it.
+        when ``infomat_per_block`` is off (``GB_INFOMAT_PER_BLOCK=0``); the
+        stock GB settings have it on and never build the table.
 
         Args:
             infomat_freqs_sorted (xp.ndarray or None): ``(n_tab,)`` ascending
