@@ -174,8 +174,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
     Methods: :meth:`get_ll_wdm` (per-template log-likelihood),
     :meth:`get_swap_ll_wdm` (add/remove pair), :meth:`fill_global_wdm` (scatter
     templates into a buffer), :meth:`get_fstat_ll_wdm` (F-statistic basis
-    products), :meth:`information_matrix`, and the gradient hooks
-    :meth:`get_ll_grad_wdm` / :meth:`get_swap_ll_grad_wdm`. Every ``*_wdm``
+    products), :meth:`information_matrix`, and the derivatives
+    :meth:`get_ll_grad_wdm` / :meth:`get_swap_ll_grad_wdm` / :meth:`hessian_wdm`,
+    which only ``force_backend="jax"`` has. Every ``*_wdm``
     method takes a single-shard holder (an AnalysisContainerArray with one
     ``linear_data_arr`` entry, or one AnalysisContainer).
 
@@ -533,6 +534,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
     def _layer_groups(self, params_2d, group_band_layers, margin_layers,
                        data_index=None, noise_index=None):
         """Cluster binaries by carrier WDM layer for narrow-band dispatch."""
+        if self._on_jax:
+            return self._empty_groups(len(params_2d))
         return compute_layer_groups(
             self.xp.asarray(params_2d), layer_df=self.layer_df,
             f0_param_index=self._F0_PARAM_INDEX,
@@ -545,6 +548,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
                             group_band_layers, margin_layers,
                             data_index=None, noise_index=None):
         """Layer groups of an add/remove batch (``wdm_het.compute_swap_layer_groups``)."""
+        if self._on_jax:
+            return self._empty_swap_groups(len(params_add_2d))
         # compute_swap_layer_groups is xp-agnostic (dispatches on the array
         # module of its inputs) -- keep params on this instance's backend
         # like _layer_groups does; np.asarray here raised CuPy's
@@ -558,13 +563,28 @@ class WDMComputationsBase(LISAToolsParallelModule):
             data_index_all=data_index, noise_index_all=noise_index,
         )
 
+    @property
+    def _on_jax(self) -> bool:
+        """Whether this is the JAX backend. Its kernels take the arguments of the C++ ones, but they
+        use no layer groups, and write their results into numpy arrays: JAX arrays cannot change."""
+        return self.backend.name == self._BACKEND_PREFIX + "_jax"
+
+    def _results(self, *shape):
+        """An array of zeros that the kernels can write into."""
+        return (np if self._on_jax else self.xp).zeros(shape)
+
     def _comp_group(self):
         """The ``*ComputationGroupWrap`` instance for this source class."""
         return getattr(self.backend, self._WRAP_ATTR)()
 
     def _kernel(self, name):
         """Resolve ``self._METHOD_PREFIX + '_' + name`` on the comp group."""
-        return getattr(self._comp_group(), f"{self._METHOD_PREFIX}_{name}")
+        kernel = getattr(self._comp_group(), f"{self._METHOD_PREFIX}_{name}", None)
+        if kernel is None:
+            raise NotImplementedError(
+                f"{self._METHOD_PREFIX}_{name} is not available in the backend {self.backend.name}. "
+                "Derivatives need force_backend='jax'.")
+        return kernel
 
     def _geometry_kernel_args(self):
         """The five STATIC geometry kernel args, device-local and cached.
@@ -665,12 +685,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
 
         Narrow per-band slabs (each buffer slot spans ``band_slab_Nf`` WDM
         layers starting at ``slab_min_f[slot]`` instead of the full active
-        band) are a **C++-only** memory optimization. Returns:
+        band) are a memory optimization. Returns:
 
-        * ``()`` on the JAX backend -- the JAX kernels keep their original
-          signature (narrow mode there is a documented follow-up), so nothing
-          is appended.
-        * ``(0, empty_int32)`` on the C++ backends when the holder carries no
+        * ``(0, empty_int32)`` when the holder carries no
           slab metadata -- the required kernel args in their OFF state
           (bit-identical to the pre-task-b full-active-band layout).
         * ``(int(band_slab_Nf), slab_min_f_int32)`` when the holder (a GB
@@ -688,16 +705,13 @@ class WDMComputationsBase(LISAToolsParallelModule):
         Splatted AFTER :meth:`_slab_kernel_args` (the kernel signature order
         is ``..., Nf_slab, slab_min_f, fstat_fold``). Returns:
 
-        * ``()`` on the JAX backend (its ``get_fstat_ll`` is unimplemented)
-          and on any source class whose binding TU has not grown the
+        * ``()`` on any source class whose binding TU has not grown the
           parameter (``_FSTAT_FOLD_KERNELS`` False) -- appending there would
           be a TypeError in a downstream wheel that has not rebuilt.
         * ``(int(fold),)`` otherwise, resolving ``None`` to the instance's
           :attr:`fstat_fold` (seeded from ``GB_FSTAT_FOLD``, default 1/ON).
         """
         if not self._FSTAT_FOLD_KERNELS:
-            return ()
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
             return ()
         if fstat_fold is None:
             fstat_fold = self.fstat_fold
@@ -708,7 +722,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
 
         Splatted AFTER :meth:`_fstat_fold_kernel_args` (the kernel signature
         order is ``..., Nf_slab, slab_min_f, fstat_fold, N_cp_orbit``).
-        Returns ``()`` on JAX / on a source class whose binding TU has not
+        Returns ``()`` on a source class whose binding TU has not
         grown the parameter (``_FSTAT_ORBIT_CACHE_KERNELS`` False), else
         ``(int(self.N_cp_orbit),)`` -- or ``(0,)`` when
         :attr:`fstat_orbit_cache` is disarmed (``GB_FSTAT_ORBIT_CACHE=0``),
@@ -716,8 +730,6 @@ class WDMComputationsBase(LISAToolsParallelModule):
         touching get_ll.
         """
         if not self._FSTAT_ORBIT_CACHE_KERNELS:
-            return ()
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
             return ()
         if not self.fstat_orbit_cache:
             return (0,)
@@ -730,7 +742,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         Splatted LAST (after the fused quadratures on get_ll/swap_ll, after
         ``N_cp_orbit`` on get_fstat_ll). Returns:
 
-        * ``()`` on the JAX backend and on any source class whose binding TU
+        * ``()`` on any source class whose binding TU
           has not grown the params (``_PSD_MIRROR_KERNELS`` False) -- and a
           HARD error there if the holder is in mirror layout (a mirror holder
           scored through per-slot addressing would read the wrong bytes).
@@ -748,12 +760,6 @@ class WDMComputationsBase(LISAToolsParallelModule):
         does the same check unconditionally at bind time).
         """
         rows = getattr(holder, "psd_row_index", None)
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            if rows is not None:
-                raise NotImplementedError(
-                    "shared-psd mirror holders (psd_row_index) are C++-only; "
-                    "the JAX chunked-het kernels keep the per-slot invC layout.")
-            return ()
         if not self._PSD_MIRROR_KERNELS:
             if rows is not None:
                 raise RuntimeError(
@@ -766,7 +772,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
             return (0, self.xp.zeros(0, dtype=np.int32))
         ws = self.wdm_settings
         Nf_active = int(getattr(ws, "Nf_active", self.Nf))
-        rows = self.xp.ascontiguousarray(self.xp.asarray(rows, dtype=np.int32))
+        rows = self._contiguous(rows, np.int32)
         if _GB_INDEX_ASSERTS:
             Nt_active = int(getattr(ws, "Nt_active", self.Nt))
             nch = int(self.nchannels)
@@ -787,20 +793,23 @@ class WDMComputationsBase(LISAToolsParallelModule):
         return (Nf_active, rows)
 
     def _slab_args_from(self, band_slab_Nf, slab_min_f):
-        """Build the trailing C++ slab kernel args from explicit values.
+        """Build the trailing slab kernel args from explicit values.
 
-        ``()`` on JAX (narrow mode is C++-only); ``(0, empty_int32)`` when
+        ``(0, empty_int32)`` when
         off (the required args in their bit-identical OFF state);
         ``(int(band_slab_Nf), slab_min_f_int32)`` when narrow.
         """
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            return ()
         if band_slab_Nf is None or slab_min_f is None:
             return (0, self.xp.zeros(0, dtype=np.int32))
         return (
             int(band_slab_Nf),
-            self.xp.ascontiguousarray(self.xp.asarray(slab_min_f, dtype=np.int32)),
+            self._contiguous(slab_min_f, np.int32),
         )
+
+    def _contiguous(self, arr, dtype):
+        """``arr`` as a contiguous array of this backend (a JAX array always is one)."""
+        arr = self.xp.asarray(arr, dtype=dtype)
+        return arr if self._on_jax else self.xp.ascontiguousarray(arr)
 
     def _empty_groups(self, num_bin):
         """Zero-length grouping arrays for the un-grouped C-kernel path."""
@@ -892,6 +901,11 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"got {type(wdm_holder).__name__}"
         )
 
+    def _sky_to_icrs(self, params):
+        """``params`` with the last two columns converted from ecliptic to ICRS (deprecated)."""
+        warn_deprecated_frame_conversion()
+        return self.xp.column_stack([params[:, :-2], *ecliptic_to_icrs(params[:, -2], params[:, -1])])
+
     # ---- per-source in-model likelihood setup hooks -----------------------
     #
     # The GB special move calls setup_in_model() once per picked source
@@ -931,7 +945,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         ``self.d_h_out`` / ``self.h_h_out`` for callers that need them
         (e.g. analytic phase maximisation), and the fused phase-max quadrature
         of ``<d|h>`` on ``self.d_h_im_out`` (``None`` unless the subclass sets
-        ``_FUSED_QUAD_KERNELS`` and the backend is C++).
+        ``_FUSED_QUAD_KERNELS``).
 
         The narrow band: the get_ll kernel restricts each binary, per chunk, to
         the layers ``m_floor +/- m_band_half_width`` around its carrier (the
@@ -984,33 +998,12 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
-        # JAX backend's wrap mutates host (numpy) buffers since jnp
-        # arrays are immutable. The JAX kernels also keep their original
-        # signature (no fused quadrature output yet -- documented follow-up
-        # under the backend-hierarchy rule), so the quadrature array is
-        # neither allocated nor appended there and ``d_h_im_out`` stashes
-        # ``None`` (the phase-max mixin then falls back to its two-call body).
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            d_h_out = np.zeros(num_bin)
-            h_h_out = np.zeros(num_bin)
-            d_h_im = None
-            quad_args = ()
-        else:
-            d_h_out = self.xp.zeros(num_bin)
-            h_h_out = self.xp.zeros(num_bin)
-            if self._FUSED_QUAD_KERNELS:
-                d_h_im = self.xp.zeros(num_bin)
-                quad_args = (d_h_im,)
-            else:
-                d_h_im = None
-                quad_args = ()
+        d_h_out = self._results(num_bin)
+        h_h_out = self._results(num_bin)
+        d_h_im = self._results(num_bin) if self._FUSED_QUAD_KERNELS else None
+        quad_args = () if d_h_im is None else (d_h_im,)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1142,31 +1135,17 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            for p_tmp in (params_add_tmp, params_remove_tmp):
-                lam = p_tmp[:, -2].copy()
-                beta = p_tmp[:, -1].copy()
-                lam, beta = ecliptic_to_icrs(lam, beta)
-                p_tmp[:, -2] = lam
-                p_tmp[:, -1] = beta
+            params_add_tmp = self._sky_to_icrs(params_add_tmp)
+            params_remove_tmp = self._sky_to_icrs(params_remove_tmp)
 
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            d_h_a = np.zeros(num_bin); d_h_r = np.zeros(num_bin)
-            aa    = np.zeros(num_bin); rr    = np.zeros(num_bin)
-            ar    = np.zeros(num_bin)
-            d_h_a_im = None; ar_im = None
-            quad_args = ()   # JAX kernels keep their original signature
+        d_h_a, d_h_r, aa, rr, ar = (self._results(num_bin) for _ in range(5))
+        if self._FUSED_QUAD_KERNELS:
+            d_h_a_im = self._results(num_bin)
+            ar_im    = self._results(num_bin)
+            quad_args = (d_h_a_im, ar_im)
         else:
-            d_h_a = self.xp.zeros(num_bin); d_h_r = self.xp.zeros(num_bin)
-            aa    = self.xp.zeros(num_bin); rr    = self.xp.zeros(num_bin)
-            ar    = self.xp.zeros(num_bin)
-            if self._FUSED_QUAD_KERNELS:
-                d_h_a_im = self.xp.zeros(num_bin)
-                ar_im    = self.xp.zeros(num_bin)
-                quad_args = (d_h_a_im, ar_im)
-            else:
-                d_h_a_im = None; ar_im = None
-                quad_args = ()
+            d_h_a_im = None; ar_im = None
+            quad_args = ()
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1221,9 +1200,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
         self.add_add_out       = aa
         self.remove_remove_out = rr
         self.add_remove_out    = ar
-        # Fused phase-max quadratures of the ADD-linear terms (None on JAX
-        # -> the mixin's two-call fallback), comp-normalized to "value at
-        # add-phi0 + pi/2".
+        # Fused phase-max quadratures of the ADD-linear terms (None without
+        # _FUSED_QUAD_KERNELS -> the mixin's two-call fallback),
+        # comp-normalized to "value at add-phi0 + pi/2".
         self.d_h_add_im_out = (None if d_h_a_im is None
                                else _QUAD_SIGN_CHUNKED_SWAP_ADD * d_h_a_im)
         self.add_remove_im_out = (None if ar_im is None
@@ -1234,40 +1213,15 @@ class WDMComputationsBase(LISAToolsParallelModule):
         return like_add, like_remove, d_h_a, d_h_r, aa, rr, ar
 
     # ------------------------------------------------------------------
-    # Chain-rule gradients of get_ll_wdm / get_swap_ll_wdm
-    #
-    # Dispatch through ``self.backend.GBComputationGroupWrap()`` exactly
-    # like the likelihood methods above. On the JAX backend the
-    # gradient is built with ``jax.grad`` over the standalone JAX
-    # chunked-het kernel. On the C++ backends the corresponding
-    # ``gb_wdm_het_*_grad`` symbol is the canonical hook for a future
-    # C++ implementation; until it lands the backend wrap will raise.
+    # Derivatives of get_ll_wdm / get_swap_ll_wdm. Only the JAX backend has
+    # them; on the others the kernel is missing and the call raises. They take
+    # the same arguments as the kernels above, in the same order.
     # ------------------------------------------------------------------
-
-    def get_ll_grad_wdm(self, params, wdm_holder,
-                        data_index=None, noise_index=None,
-                        convert_to_ra_dec: Optional[bool] = None,
-                        grid_dim: int = 0,
-                        use_layer_groups: bool = True,
-                        group_band_layers: int = 5,
-                        margin_layers: int = 0):
-        """Chain-rule gradient of :meth:`get_ll_wdm`.
-
-        Dispatches to ``<_METHOD_PREFIX>_get_ll_grad`` on the backend with
-        the same C++-style argument list as :meth:`get_ll_wdm`. The JAX
-        backend evaluates the gradient via autograd over the
-        chunked-het kernel; the C++ backends raise until the matching
-        kernel is implemented.
-
-        Args:
-            params: ``(num_bin, nparams)`` array.
-            wdm_holder: ``AnalysisContainerArray``.
-            data_index, noise_index, convert_to_ra_dec, grid_dim: See :meth:`get_ll_wdm`.
-            use_layer_groups, group_band_layers, margin_layers: See :meth:`get_ll_wdm`.
-
-        Returns:
-            ``xp.ndarray``: ``(num_bin, nparams)``, ``grad[i, k] = dL/dtheta_k``.
-        """
+    def _one_source_derivative(self, kernel, out_shape, params, wdm_holder, data_index, noise_index,
+                               convert_to_ra_dec, grid_dim, use_layer_groups, group_band_layers,
+                               margin_layers, m_band_half_width):
+        """Call a derivative kernel of :meth:`get_ll_wdm`; returns ``(num_bin, *out_shape)``."""
+        kernel = self._kernel(kernel)
         params_tmp = self.xp.asarray(self.xp.atleast_2d(params)).copy()
         num_bin = params_tmp.shape[0]
         nparams = int(self._NPARAMS)
@@ -1275,19 +1229,12 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
         data_index, noise_index = self._prep_indices(
             num_bin, num_data, num_noise, data_index, noise_index)
-
-        params_in = params_tmp.flatten().copy()
 
         if use_layer_groups:
             groups = self._layer_groups(
@@ -1296,24 +1243,22 @@ class WDMComputationsBase(LISAToolsParallelModule):
         else:
             groups = self._empty_groups(num_bin)
 
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            grad_out = np.zeros(num_bin * nparams, dtype=np.float64)
-        else:
-            grad_out = self.xp.zeros(num_bin * nparams, dtype=self.xp.float64)
-
-        self._kernel("get_ll_grad")(
-            grad_out,
+        out = self._results(num_bin, *out_shape)
+        kernel(
+            out,
             self.cpp_orbits, self.cpp_tdi_config,
-            params_in, data_index, noise_index,
+            self.cpp_wdm_settings,
+            params_tmp.flatten().copy(), data_index, noise_index,
             *self._geometry_kernel_args(),
             wdm_holder.linear_data_arr[0],
             wdm_holder.linear_psd_arr[0],
             self.n_chunks, int(num_bin), int(nparams),
-            int(self.Nf), int(self.Nt), int(self.Nt_sub), int(self.log2_Nt_sub),
+            int(self.Nt_sub), int(self.log2_Nt_sub),
             int(self.N_sparse), int(self.log2_N_sparse),
             int(self.nchannels), int(self.n_rfft_chunk),
             float(self.T_chunk), float(self.dt),
             float(self.T), float(self.t_ref),
+            int(self.backend.TDITypeDict[self.tdi_type]),
             float(self.resolved_tukey_alpha), int(grid_dim),
             int(self.N_cp_sig), int(self.N_cp_orbit),
             self.xp.asarray(groups["binary_perm"],  dtype=np.int32),
@@ -1322,9 +1267,101 @@ class WDMComputationsBase(LISAToolsParallelModule):
             self.xp.asarray(groups["group_m_lo"],   dtype=np.int32),
             self.xp.asarray(groups["group_m_hi"],   dtype=np.int32),
             int(groups["n_groups"]),
+            int(m_band_half_width),
+            *self._slab_kernel_args(wdm_holder),
+            *(() if not self._FUSED_QUAD_KERNELS else (None,)),
+            *self._psd_kernel_args(wdm_holder),
         )
+        return self.xp.asarray(out)
 
-        return self.xp.asarray(grad_out).reshape(num_bin, nparams)
+    def get_ll_grad_wdm(self, params, wdm_holder,
+                        data_index=None, noise_index=None,
+                        convert_to_ra_dec: Optional[bool] = None,
+                        grid_dim: int = 0,
+                        use_layer_groups: bool = True,
+                        group_band_layers: int = 5,
+                        margin_layers: int = 0,
+                        m_band_half_width: int = 1):
+        """Gradient of :meth:`get_ll_wdm` by the parameters, by automatic differentiation.
+
+        Needs ``force_backend="jax"``. ``d_d`` is a constant and does not matter.
+
+        Args:
+            params: ``(num_bin, nparams)`` array.
+            wdm_holder: ``AnalysisContainerArray``.
+            data_index, noise_index, convert_to_ra_dec, grid_dim: See :meth:`get_ll_wdm`.
+                With ``convert_to_ra_dec`` the gradient is by the converted sky angles.
+            use_layer_groups, group_band_layers, margin_layers, m_band_half_width: See
+                :meth:`get_ll_wdm`.
+
+        Returns:
+            ``xp.ndarray``: ``(num_bin, nparams)``, ``grad[i, k] = dL/dtheta_k``.
+
+        Raises:
+            NotImplementedError: On a C++ backend.
+        """
+        return self._one_source_derivative(
+            "get_ll_grad", (int(self._NPARAMS),), params, wdm_holder, data_index, noise_index,
+            convert_to_ra_dec, grid_dim, use_layer_groups, group_band_layers, margin_layers,
+            m_band_half_width)
+
+    def hessian_wdm(self, params, wdm_holder,
+                    data_index=None, noise_index=None,
+                    convert_to_ra_dec: Optional[bool] = None,
+                    grid_dim: int = 0,
+                    use_layer_groups: bool = True,
+                    group_band_layers: int = 5,
+                    margin_layers: int = 0,
+                    m_band_half_width: int = 1,
+                    chunk: Optional[int] = None,
+                    psd_fix: bool = False,
+                    psd_floor_rel: float = 1e-30):
+        """Matrix of second derivatives of :meth:`get_ll_wdm` by the parameters.
+
+        Needs ``force_backend="jax"``. It costs about ``nparams`` gradients. This is the matrix at
+        the given parameters with the given data, and not the information matrix
+        (:meth:`information_matrix`), which has the opposite sign and leaves out the term with the
+        data minus the template.
+
+        Args:
+            params, wdm_holder, data_index, noise_index: See :meth:`get_ll_grad_wdm`.
+            convert_to_ra_dec, grid_dim, use_layer_groups, group_band_layers, margin_layers: The same.
+            m_band_half_width: The same.
+            chunk: Binaries per call, to save memory. ``None`` (default) takes all at once.
+            psd_fix: Return ``|-H|`` instead, with the absolute values of the eigenvalues. It is
+                symmetric and positive, so it can be the metric of a sampler. The parameters have
+                very different units, so the eigenvalues are those with each parameter in units of
+                ``1 / sqrt(|H_ii|)``.
+            psd_floor_rel: Smallest of these eigenvalues, as a fraction of the largest.
+
+        Returns:
+            ``xp.ndarray``: ``(num_bin, nparams, nparams)``.
+
+        Raises:
+            NotImplementedError: On a C++ backend.
+        """
+        params = self.xp.atleast_2d(self.xp.asarray(params))
+        num_bin, size = len(params), int(chunk) if chunk else max(len(params), 1)
+
+        def part(index, rows):
+            return None if index is None else self.xp.asarray(index)[rows]
+
+        nparams = int(self._NPARAMS)
+        hessian = self.xp.concatenate([
+            self._one_source_derivative(
+                "hessian", (nparams, nparams), params[rows], wdm_holder, part(data_index, rows),
+                part(noise_index, rows), convert_to_ra_dec, grid_dim, use_layer_groups,
+                group_band_layers, margin_layers, m_band_half_width)
+            for rows in (slice(i, i + size) for i in range(0, num_bin, size))])
+        if not psd_fix:
+            return hessian
+        unit = self.xp.sqrt(abs(self.xp.einsum("bii->bi", hessian)))
+        unit = self.xp.where(unit > 0.0, unit, 1.0)
+        units = unit[:, :, None] * unit[:, None, :]
+        values, vectors = self.xp.linalg.eigh(-0.5 * (hessian + hessian.swapaxes(-1, -2)) / units)
+        values = abs(values)
+        values = self.xp.maximum(values, psd_floor_rel * values.max(axis=-1, keepdims=True))
+        return units * ((vectors * values[:, None, :]) @ vectors.swapaxes(-1, -2))
 
     # TODO check: keep/remove/document -- no run callers; only gb_lookup_table_test_script.py
     def get_swap_ll_grad_wdm(self, params_add, params_remove, wdm_holder,
@@ -1333,21 +1370,26 @@ class WDMComputationsBase(LISAToolsParallelModule):
                              grid_dim: int = 0,
                              use_layer_groups: bool = True,
                              group_band_layers: int = 5,
-                             margin_layers: int = 0):
-        """Chain-rule gradient of :meth:`get_swap_ll_wdm`.
+                             margin_layers: int = 0,
+                             m_band_half_width: int = 1):
+        """Gradients for a pair of sources, by automatic differentiation (``force_backend="jax"``).
 
-        Dispatches to ``<_METHOD_PREFIX>_swap_ll_grad`` on the backend (JAX autograd;
-        the C++ backends raise until the kernel exists).
+        With the terms of :meth:`get_swap_ll_wdm`, ``grad_add`` is the gradient of
+        ``<d - h_remove|h_add> - <h_add|h_add> / 2`` by the parameters of the source to add, and
+        ``grad_remove`` the same with the two sources exchanged.
 
         Args:
             params_add, params_remove: ``(num_bin, nparams)`` arrays.
-            wdm_holder, data_index, noise_index, convert_to_ra_dec, grid_dim,
-            use_layer_groups, group_band_layers, margin_layers: See
-                :meth:`get_ll_wdm`.
+            wdm_holder, data_index, noise_index, convert_to_ra_dec, grid_dim: See :meth:`get_ll_wdm`.
+            use_layer_groups, group_band_layers, margin_layers, m_band_half_width: The same.
 
         Returns:
             tuple: ``(grad_add, grad_remove)``, each ``(num_bin, nparams)``.
+
+        Raises:
+            NotImplementedError: On a C++ backend.
         """
+        kernel = self._kernel("swap_ll_grad")
         params_add_tmp = self.xp.asarray(self.xp.atleast_2d(params_add)).copy()
         params_remove_tmp = self.xp.asarray(self.xp.atleast_2d(params_remove)).copy()
         assert params_add_tmp.shape == params_remove_tmp.shape, (
@@ -1360,13 +1402,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_add_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            for p_tmp in (params_add_tmp, params_remove_tmp):
-                lam = p_tmp[:, -2].copy()
-                beta = p_tmp[:, -1].copy()
-                lam, beta = ecliptic_to_icrs(lam, beta)
-                p_tmp[:, -2] = lam
-                p_tmp[:, -1] = beta
+            params_add_tmp = self._sky_to_icrs(params_add_tmp)
+            params_remove_tmp = self._sky_to_icrs(params_remove_tmp)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1384,29 +1421,25 @@ class WDMComputationsBase(LISAToolsParallelModule):
         else:
             groups = self._empty_swap_groups(num_bin)
 
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            grad_add_out    = np.zeros(num_bin * nparams, dtype=np.float64)
-            grad_remove_out = np.zeros(num_bin * nparams, dtype=np.float64)
-        else:
-            grad_add_out    = self.xp.zeros(num_bin * nparams,
-                                            dtype=self.xp.float64)
-            grad_remove_out = self.xp.zeros(num_bin * nparams,
-                                            dtype=self.xp.float64)
+        grad_add_out    = self._results(num_bin, nparams)
+        grad_remove_out = self._results(num_bin, nparams)
 
-        self._kernel("swap_ll_grad")(
+        kernel(
             grad_add_out, grad_remove_out,
             self.cpp_orbits, self.cpp_tdi_config,
+            self.cpp_wdm_settings,
             params_add_in, params_remove_in,
             data_index, noise_index,
             *self._geometry_kernel_args(),
             wdm_holder.linear_data_arr[0],
             wdm_holder.linear_psd_arr[0],
             self.n_chunks, int(num_bin), int(nparams),
-            int(self.Nf), int(self.Nt), int(self.Nt_sub), int(self.log2_Nt_sub),
+            int(self.Nt_sub), int(self.log2_Nt_sub),
             int(self.N_sparse), int(self.log2_N_sparse),
             int(self.nchannels), int(self.n_rfft_chunk),
             float(self.T_chunk), float(self.dt),
             float(self.T), float(self.t_ref),
+            int(self.backend.TDITypeDict[self.tdi_type]),
             float(self.resolved_tukey_alpha), int(grid_dim),
             int(self.N_cp_sig), int(self.N_cp_orbit),
             self.xp.asarray(groups["binary_perm"],  dtype=np.int32),
@@ -1417,11 +1450,12 @@ class WDMComputationsBase(LISAToolsParallelModule):
             int(groups["n_groups"]),
             self.xp.asarray(groups["pair_m_lo_b"],  dtype=np.int32),
             self.xp.asarray(groups["pair_m_hi_b"],  dtype=np.int32),
+            int(m_band_half_width),
+            *self._slab_kernel_args(wdm_holder),
+            *(() if not self._FUSED_QUAD_KERNELS else (None, None)),
+            *self._psd_kernel_args(wdm_holder),
         )
-
-        grad_add    = self.xp.asarray(grad_add_out).reshape(num_bin, nparams)
-        grad_remove = self.xp.asarray(grad_remove_out).reshape(num_bin, nparams)
-        return grad_add, grad_remove
+        return self.xp.asarray(grad_add_out), self.xp.asarray(grad_remove_out)
 
     def fill_global_wdm(self, params, templates,
                         convert_to_ra_dec: Optional[bool] = None,
@@ -1500,7 +1534,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
             if isinstance(templates, _AC):
                 templates = self._as_wdm_holder(templates).linear_data_arr[0]
 
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
+        if self._on_jax:
             assert isinstance(templates, np.ndarray), (
                 "On the JAX backend, ``templates`` must be a numpy "
                 "ndarray (not jnp.ndarray). The kernel writes back to "
@@ -1565,12 +1599,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         params_in = params_tmp.flatten().copy()
 
@@ -1586,8 +1615,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         if factors is None:
             factors = self.xp.ones(num_bin, dtype=self.xp.float64)
         else:
-            factors = self.xp.ascontiguousarray(
-                self.xp.asarray(factors, dtype=self.xp.float64))
+            factors = self._contiguous(factors, np.float64)
             assert factors.shape == (num_bin,), (
                 f"factors must have shape ({num_bin},), got {factors.shape}")
 
@@ -1673,24 +1701,13 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         # Outputs (kernel writes both re + im; we drop im since WDM is real).
-        if self.backend.name == self._BACKEND_PREFIX + "_jax":
-            N_re = np.zeros((num_bin, 4))
-            N_im = np.zeros((num_bin, 4))
-            M_re = np.zeros((num_bin, 10))
-            M_im = np.zeros((num_bin, 10))
-        else:
-            N_re = self.xp.zeros((num_bin, 4))
-            N_im = self.xp.zeros((num_bin, 4))
-            M_re = self.xp.zeros((num_bin, 10))
-            M_im = self.xp.zeros((num_bin, 10))
+        N_re = self._results(num_bin, 4)
+        N_im = self._results(num_bin, 4)
+        M_re = self._results(num_bin, 10)
+        M_im = self._results(num_bin, 10)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1810,10 +1827,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         assert p.shape[1] == nparams, (
             f"params has {p.shape[1]} columns, expected {nparams}")
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = p[:, -2].copy(); beta = p[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            p[:, -2] = lam; p[:, -1] = beta
+            p = self._sky_to_icrs(p)
 
         if inds is None:
             inds = list(range(nparams))
@@ -1822,12 +1836,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
         num_derivs = len(inds)
         eps = self._info_matrix_param_eps(nparams, param_eps)
 
-        plus, minus = [], []
-        for ind in inds:
-            ei = float(eps[ind])
-            up = p.copy(); up[:, ind] += ei
-            dn = p.copy(); dn[:, ind] -= ei
-            plus.append(up); minus.append(dn)
+        steps = self.xp.diag(eps)
+        plus = [p + steps[ind] for ind in inds]
+        minus = [p - steps[ind] for ind in inds]
 
         def _ar(pa, pb):
             # <h(pa) | h(pb)> per binary (index 6 of the get_swap_ll_wdm tuple).
@@ -1840,8 +1851,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
                 **swap_kwargs)
             return self.xp.asarray(out[6]).real
 
-        info = self.xp.zeros((num_bin, num_derivs, num_derivs),
-                             dtype=self.xp.float64)
+        info = self._results(num_bin, num_derivs, num_derivs)
         for i in range(num_derivs):
             ei = float(eps[inds[i]])
             for j in range(i, num_derivs):
@@ -1852,6 +1862,6 @@ class WDMComputationsBase(LISAToolsParallelModule):
                      + _ar(minus[i], minus[j])) / (4.0 * ei * ej)
                 info[:, i, j] = g
                 info[:, j, i] = g
-        return info
+        return self.xp.asarray(info)
 
 

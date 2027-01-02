@@ -63,7 +63,7 @@ from ..domains import (
 )
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
-from ..utils.utility import tukey
+from ..utils.utility import asnumpy, get_array_module, tukey
 from ..utils.exceptions import BatchNotLaunchable
 
 if TYPE_CHECKING:
@@ -1387,6 +1387,39 @@ class TDPyResponseWaveformBase(TDWaveformBase):
 
         return shifted_t_arr, tdis
 
+    def _zeros_after_the_end(self, t_arr, h_plus, h_cross, merger_time):
+        """Append up to :attr:`tdi_buffer_time` of zeros to the polarizations.
+
+        The output of :meth:`_apply_response` ends with the last sample of its input. A wave reaches
+        LISA up to 500 s later than the barycentre of the solar system, and TDI repeats it for
+        another 70 s. Without the zeros the output of a light binary, whose waveform ends soon
+        after the merger (500 total masses: 250 s for 1e5 solar masses), stops before the merger.
+
+        Nothing is added after the end of the data.
+
+        Args:
+            t_arr: Times [s] relative to the merger, ``(Ntimes,)`` or ``(Nbatch, Ntimes)``.
+            h_plus: Plus polarization, same shape.
+            h_cross: Cross polarization, same shape.
+            merger_time: Merger time [s] relative to ``waveform_t0``, scalar or ``(Nbatch,)``.
+
+        Returns:
+            tuple: The three arrays, longer by the same number of samples.
+        """
+        xp = get_array_module(t_arr)
+        last = np.max(asnumpy(t_arr[..., -1]) + asnumpy(merger_time)) + self.waveform_t0
+        left = (self.data_t0 + self.Tobs - float(last)) / self.dt
+        num = int(min(np.ceil(self.tdi_buffer_time / self.dt), max(np.floor(left), 0)))
+        if num == 0:
+            return t_arr, h_plus, h_cross
+        zeros = xp.zeros(t_arr.shape[:-1] + (num,))
+        more = t_arr[..., -1:] + self.dt * xp.arange(1, num + 1)
+        return (
+            xp.concatenate([t_arr, more], axis=-1),
+            xp.concatenate([h_plus, zeros], axis=-1),
+            xp.concatenate([h_cross, zeros], axis=-1),
+        )
+
     def _call_single(
         self,
         *args,
@@ -1397,7 +1430,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """One source: :meth:`wave_gen`, then :meth:`_apply_response`; ``(times, channels)``."""
 
-        t_arr, h_plus, h_cross = self.wave_gen(*args, ra, dec, merger_time, **kwargs)
+        t_arr, h_plus, h_cross = self._zeros_after_the_end(
+            *self.wave_gen(*args, ra, dec, merger_time, **kwargs), merger_time)
 
         times, channels = self._apply_response(t_arr, h_plus, h_cross, ra, dec, merger_time)
 
@@ -1416,7 +1450,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         Returns:
             tuple[xp.ndarray, xp.ndarray]: ``(times, channels)`` as in :meth:`_apply_response`.
         """
-        times_batch, hplus_batch, hcross_batch = self.wave_gen_batch(*args, ra, dec, merger_time, **kwargs)
+        times_batch, hplus_batch, hcross_batch = self._zeros_after_the_end(
+            *self.wave_gen_batch(*args, ra, dec, merger_time, **kwargs), merger_time)
 
         return self._apply_response(times_batch, hplus_batch, hcross_batch, ra, dec, merger_time)
 

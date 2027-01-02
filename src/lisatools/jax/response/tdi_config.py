@@ -67,3 +67,26 @@ class TDIConfigWrapJAX:
         self.channels = np.asarray(channels, dtype=np.int32)
         self.num_units = int(num_units)
         self.num_channels = int(num_channels)
+
+    def _key(self):
+        """All that the configuration says, hashable."""
+        return tuple(
+            value.tobytes() if isinstance(value, np.ndarray) else value
+            for _, value in sorted(vars(self).items())
+        )
+
+    # Two configurations that say the same share one compiled function.
+    def __eq__(self, other):
+        return type(other) is type(self) and other._key() == self._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
+    def delay_counts(self, orbits) -> np.ndarray:
+        """How often each link of ``orbits`` delays each unit: ``(num_units, 6)`` integers."""
+        counts = np.zeros((self.num_units, len(orbits.links)), dtype=np.int64)
+        for unit, (start, length) in enumerate(zip(self.unit_starts, self.unit_lengths)):
+            for link in self.tdi_link_combinations[start:start + length]:
+                if link != -11:        # the C++ sign for "no delay here"
+                    counts[unit, orbits.get_link_ind(link)] += 1
+        return counts
