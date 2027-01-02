@@ -313,6 +313,12 @@ These lines concern things that were never in a released version.
 
 **Fixed**
 
+- **The signal of a light massive black hole binary could stop before its merger.** LISA sees a merger up to
+  500 s later than the barycentre of the solar system, and the signal ended 500 total masses after the merger
+  there. Below about 300,000 solar masses a part of the merger was missing if the Sun was between the binary
+  and LISA, below 200,000 all of it. It concerns `PhenomTHMTDIWaveform`: simulated data, and the residual of a fit.
+  The fast template of the fit was right.
+- `USE_TDIONFLY=1` stopped with an `ImportError` for massive black hole binaries.
 - A stage in which no operator is due in an iteration (`every=2` for the only one) stopped with an `AttributeError`.
 - **Births of galactic binaries from a warm start were priced wrong by a factor of 1000,** so faint
   binaries were removed again and again. It concerns every run with a warm start since September

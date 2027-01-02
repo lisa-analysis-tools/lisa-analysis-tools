@@ -89,6 +89,17 @@ class EnvironmentTest(TimerCase):
         self.assertIn("+ a", stagetimer.report_timing(reset=True))
         self.assertEqual(stagetimer.summary(), {})
 
+    def test_what_bbhx_imports(self):
+        """The signal of a black hole binary on the fly (``USE_TDIONFLY=1``) needs it to start."""
+        from lisatools.utils.stagetimer import TIMER_COUNTS, TIMERS, TIMING, report_timing, stage
+
+        self.assertFalse(TIMING)
+        stagetimer.set_mode("on")
+        with stage("1_wave_gen_amp_phase", np):
+            pass
+        self.assertIn("1_wave_gen_amp_phase", report_timing(reset=True))
+        self.assertEqual((TIMERS, TIMER_COUNTS), ({}, {}))
+
 
 class RunTest(TimerCase):
     """The short fit of the store's tests: the noise, the foreground and a sine wave."""
