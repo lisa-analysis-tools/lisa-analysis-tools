@@ -35,8 +35,11 @@ Environment knobs are named for the field they seed: ``general.data_mode`` →
 ``DATA_MODE``, ``general.num_iterations`` → ``NUM_ITERATIONS``; per-branch
 blocks prefix the branch (``gb.min_freq`` → ``GB_MIN_FREQ``). Resolution order
 is *explicit kwarg > env var > lite preset > hard default*. Renames go through
-``ENV_ALIASES`` (honored with a ``DeprecationWarning``) because an unrecognised
-env var is silently ignored — a hard rename would quietly downgrade a runbook.
+``ENV_ALIASES`` (honored with a ``DeprecationWarning``), so that an old runbook
+keeps its meaning. The name, the default and a sentence for every variable are in
+one place, :mod:`lisatools.utils.env_register`; the page
+:doc:`environment_variables` is made from it. A variable that looks like one of
+them and is not there gives a warning when the first fit is made.
 
 Arm lengths in the noise model
 ++++++++++++++++++++++++++++++++

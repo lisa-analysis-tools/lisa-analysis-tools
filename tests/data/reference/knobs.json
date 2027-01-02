@@ -100,32 +100,8 @@
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py": "20",
   "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py": "20"
  },
- "EIGEN_ADAPT_POOL": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
- },
- "EIGEN_AXIS_ACC_FACTOR": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "2"
- },
- "EIGEN_AXIS_ACC_LOG": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
- },
- "EIGEN_AXIS_ACC_MAX": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0.5"
- },
- "EIGEN_AXIS_ACC_MIN": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0.1"
- },
- "EIGEN_AXIS_ACC_TUNE": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
- },
- "EIGEN_AXIS_ADAPT": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
- },
  "EIGEN_TABLES_PERSIST": {
   "src/lisatools/globalfit/moves/eigen_table_persist.py": "1"
- },
- "EIGEN_TEMPER_SIGMAS": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
  },
  "EMRI_BATCH_MAX_SIZE": {
   "src/lisatools/globalfit/stock/erebor/source_runtime.py": "8"
@@ -359,13 +335,13 @@
   "src/lisatools/sampling/fstat_proposal.py": "empty"
  },
  "FSTAT_PEAK_MIN_SNR": {
-  "src/lisatools/sampling/fstat_proposal.py": "empty"
+  "src/lisatools/sampling/fstat_proposal.py": "8 | empty"
  },
  "FSTAT_PEAK_MIN_SNR_COARSE": {
   "src/lisatools/sampling/fstat_proposal.py": "empty"
  },
  "FSTAT_PEAK_MIN_SNR_FINE": {
-  "src/lisatools/sampling/fstat_proposal.py": "empty"
+  "src/lisatools/sampling/fstat_proposal.py": "6.25 | empty"
  },
  "FSTAT_PEAK_WEIGHTING": {
   "src/lisatools/sampling/fstat_gridfit.py": "fstat"
@@ -380,10 +356,7 @@
   "src/lisatools/sampling/fstat_gridfit.py": "0.25"
  },
  "FSTAT_PEAK_WEIGHT_CELLS": {
-  "src/lisatools/sampling/fstat_gridfit.py": "empty"
- },
- "FSTAT_REFIT_EVERY": {
-  "src/lisatools/globalfit/staged/settings.py": "?"
+  "src/lisatools/sampling/fstat_gridfit.py": "1 | empty"
  },
  "FSTAT_SIGHET_MULTIDEV": {
   "src/lisatools/globalfit/moves/gb/bands.py": "0"
@@ -489,13 +462,13 @@
   "src/lisatools/globalfit/noise_ratchet.py": "2"
  },
  "GALFOR_RATCHET_DLOG10_AMP": {
-  "src/lisatools/globalfit/noise_ratchet.py": "<d[0]>"
+  "src/lisatools/globalfit/noise_ratchet.py": "-0.05"
  },
  "GALFOR_RATCHET_DLOG10_F2": {
-  "src/lisatools/globalfit/noise_ratchet.py": "<d[4]>"
+  "src/lisatools/globalfit/noise_ratchet.py": "-0.15"
  },
  "GALFOR_RATCHET_DLOG10_FK": {
-  "src/lisatools/globalfit/noise_ratchet.py": "<d[1]>"
+  "src/lisatools/globalfit/noise_ratchet.py": "-0.1"
  },
  "GALFOR_RATCHET_DROP_BAND": {
   "src/lisatools/globalfit/noise_ratchet.py": "empty"
@@ -768,7 +741,7 @@
   "src/lisatools/chunked_het.py": "1"
  },
  "GB_FSTAT_PEAK_MIN_SNR_PE_GB_FREE": {
-  "src/lisatools/globalfit/recipe.py": "empty"
+  "src/lisatools/globalfit/recipe.py": "6.5 | empty"
  },
  "GB_FSTAT_PERROW_UNIT_CACHE": {
   "src/lisatools/globalfit/moves/gb/fstat_births.py": "1"
@@ -876,7 +849,7 @@
   "src/lisatools/globalfit/stock/erebor/gb.py": "0"
  },
  "GB_LEAF_CAP_LL_IMPROVE": {
-  "src/lisatools/globalfit/recipe.py": "<'0' if getattr(gb_info, 'leaf_cap_iter_only', False) else '1'>"
+  "src/lisatools/globalfit/recipe.py": "0 | 1"
  },
  "GB_LEAF_CAP_LL_NSIGMA": {
   "src/lisatools/globalfit/recipe.py": "3"
@@ -1008,61 +981,80 @@
   "src/lisatools/globalfit/stock/erebor/gb.py": "0"
  },
  "GB_PARA_SEARCH_CLUSTER_RUNGS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "2"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "2",
+  "src/lisatools/globalfit/warmstart/para_search.py": "2"
  },
  "GB_PARA_SEARCH_CONVERGE_TOL": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "0.5"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "0.5",
+  "src/lisatools/globalfit/warmstart/para_search.py": "0.5"
  },
  "GB_PARA_SEARCH_CONVERGE_WINDOW": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "50"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "50",
+  "src/lisatools/globalfit/warmstart/para_search.py": "50"
  },
  "GB_PARA_SEARCH_DET_FRAC": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "0.7"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "0.7",
+  "src/lisatools/globalfit/warmstart/para_search.py": "0.7"
  },
  "GB_PARA_SEARCH_EVERY_PE": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "100"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "100",
+  "src/lisatools/globalfit/warmstart/para_search.py": "100"
  },
  "GB_PARA_SEARCH_GROUP_BANDS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "0"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "0",
+  "src/lisatools/globalfit/warmstart/para_search.py": "0"
  },
  "GB_PARA_SEARCH_INIT": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "comb"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "comb",
+  "src/lisatools/globalfit/warmstart/para_search.py": "comb"
  },
  "GB_PARA_SEARCH_INIT_NSKY_MAX": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "64"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "64",
+  "src/lisatools/globalfit/warmstart/para_search.py": "64"
  },
  "GB_PARA_SEARCH_INIT_NSKY_MIN": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "8"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "8",
+  "src/lisatools/globalfit/warmstart/para_search.py": "8"
  },
  "GB_PARA_SEARCH_MAX_FINDS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "512"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "512",
+  "src/lisatools/globalfit/warmstart/para_search.py": "512"
  },
  "GB_PARA_SEARCH_MAX_STEPS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "600"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "600",
+  "src/lisatools/globalfit/warmstart/para_search.py": "600"
  },
  "GB_PARA_SEARCH_MIN_STEPS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "100"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "100",
+  "src/lisatools/globalfit/warmstart/para_search.py": "100"
  },
  "GB_PARA_SEARCH_NTEMPS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "8"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "8",
+  "src/lisatools/globalfit/warmstart/para_search.py": "8"
  },
  "GB_PARA_SEARCH_NWALKERS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "16"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "16",
+  "src/lisatools/globalfit/warmstart/para_search.py": "16"
  },
  "GB_PARA_SEARCH_SCORER": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "auto"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "auto",
+  "src/lisatools/globalfit/warmstart/para_search.py": "auto"
  },
  "GB_PARA_SEARCH_SNR_MIN": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "5"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "5",
+  "src/lisatools/globalfit/warmstart/para_search.py": "5"
  },
  "GB_PARA_SEARCH_SPLIT_BINS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "4"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "4",
+  "src/lisatools/globalfit/warmstart/para_search.py": "4"
  },
  "GB_PARA_SEARCH_STAGE2_NTEMPS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "4"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "4",
+  "src/lisatools/globalfit/warmstart/para_search.py": "4"
  },
  "GB_PARA_SEARCH_STAGE2_STEPS": {
-  "src/lisatools/globalfit/stock/erebor/gb.py": "100"
+  "src/lisatools/globalfit/stock/erebor/gb.py": "100",
+  "src/lisatools/globalfit/warmstart/para_search.py": "100"
  },
  "GB_PE_EXTRINSIC_DRAW": {
   "src/lisatools/globalfit/stock/erebor/gb.py": "1"
@@ -1092,7 +1084,7 @@
   "src/lisatools/globalfit/staged/describe.py": "0.8"
  },
  "GB_PE_RJ_FSTAT_RESIDUAL_SPLIT": {
-  "src/lisatools/globalfit/moves/globalfitmove.py": "empty"
+  "src/lisatools/globalfit/moves/globalfitmove.py": "0.5"
  },
  "GB_PE_RJ_PARA_FRACTION": {
   "src/lisatools/globalfit/moves/globalfitmove.py": "0",
@@ -1227,6 +1219,21 @@
  "GB_ROUTER_THREADED": {
   "src/lisatools/globalfit/moves/gb/bands.py": "1"
  },
+ "GB_SEARCH_1_PRIOR_BIRTHS": {
+  "src/lisatools/globalfit/staged/settings.py": "0"
+ },
+ "GB_SEARCH_2_OPT_SNR": {
+  "src/lisatools/globalfit/staged/settings.py": "5"
+ },
+ "GB_SEARCH_2_PRIOR_BIRTHS": {
+  "src/lisatools/globalfit/staged/settings.py": "1"
+ },
+ "GB_SEARCH_3_OPT_SNR": {
+  "src/lisatools/globalfit/staged/settings.py": "5"
+ },
+ "GB_SEARCH_3_PRIOR_BIRTHS": {
+  "src/lisatools/globalfit/staged/settings.py": "1"
+ },
  "GB_SEARCH_3_WARM_EVERY": {
   "src/lisatools/globalfit/staged/compose.py": "5"
  },
@@ -1323,6 +1330,22 @@
  },
  "GB_SEARCH_STAGE_PER_WALKER": {
   "src/lisatools/globalfit/stock/erebor/gb.py": "0"
+ },
+ "GB_SEARCH_{N}_FSTAT_REFIT_EVERY": {
+  "src/lisatools/globalfit/staged/settings.py": "not set"
+ },
+ "GB_SEARCH_{N}_NOISE_MAX_ROUNDS": {
+  "src/lisatools/globalfit/staged/settings.py": "5000"
+ },
+ "GB_SEARCH_{N}_NOISE_MODE": {
+  "src/lisatools/globalfit/staged/compose.py": "not set",
+  "src/lisatools/globalfit/staged/settings.py": "not set"
+ },
+ "GB_SEARCH_{N}_RESET_VALVES": {
+  "src/lisatools/globalfit/staged/settings.py": "0"
+ },
+ "GB_SEARCH_{N}_SOURCE_EVERY": {
+  "src/lisatools/globalfit/staged/settings.py": "not set"
  },
  "GB_SIGHET_ANCHOR_CHECK": {
   "src/lisatools/globalfit/recipe.py": "0"
@@ -1562,7 +1585,7 @@
   "src/lisatools/globalfit/recipe.py": "0"
  },
  "GF_GPU_ROUTING": {
-  "src/lisatools/globalfit/communication/ranks.py": "empty"
+  "src/lisatools/globalfit/communication/ranks.py": "0"
  },
  "GF_LAYOUT_DRY_RUN": {
   "src/lisatools/globalfit/communication/ranks.py": "0"
@@ -1612,7 +1635,7 @@
  },
  "GF_MONITOR_ITER": {
   "src/lisatools/globalfit/monitor/hooks.py": "1",
-  "src/lisatools/globalfit/monitor/rank.py": "empty"
+  "src/lisatools/globalfit/monitor/rank.py": "1"
  },
  "GF_MONITOR_MATCH_MM": {
   "src/lisatools/globalfit/monitor/_generator.py": "0.8",
@@ -1710,19 +1733,6 @@
  "KEEP_NOISE_ESTIMATES": {
   "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py": "0"
  },
- "LADDER_TMAX": {
-  "src/lisatools/globalfit/recipe.py": "not set"
- },
- "LADDER_TMAX_MIN": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "<LADDER_TMAX_MIN_DEFAULT>",
-  "src/lisatools/globalfit/recipe.py": "<LADDER_TMAX_MIN_DEFAULT>"
- },
- "LADDER_TOP_SNR": {
-  "src/lisatools/globalfit/recipe.py": "0"
- },
- "LADDER_TOP_SNR_REFRESH_PE": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
- },
  "LDC_SOURCE_FILE": {
   "src/lisatools/globalfit/stock/erebor/fit.py": "LDC2_sangria_training_v2.h5"
  },
@@ -1765,7 +1775,7 @@
  },
  "MAXLOGL_TOL": {
   "src/lisatools/globalfit/moves/globalfitmove.py": "<tol>",
-  "src/lisatools/globalfit/staged/compose.py": "5.0 (code default)",
+  "src/lisatools/globalfit/staged/compose.py": "5 (code default)",
   "src/lisatools/globalfit/staged/describe.py": "5 (code default)"
  },
  "MAX_FREQ": {
@@ -1894,7 +1904,7 @@
   "src/lisatools/globalfit/run.py": "1e-05"
  },
  "MBH_WAVEFORM_DURATION": {
-  "src/lisatools/globalfit/stock/erebor/source_runtime.py": "<MBH_DEFAULT_WAVEFORM_DURATION> | not set"
+  "src/lisatools/globalfit/stock/erebor/source_runtime.py": "2629845.8136287997 | not set"
  },
  "MBH_WINDOW_AFTER_DAYS": {
   "src/lisatools/globalfit/stock/erebor/source_runtime.py": "10"
@@ -1948,10 +1958,10 @@
   "src/lisatools/globalfit/monitor/build_truth.py": "not set"
  },
  "MOJITO_PSD_FIT_UNEQUAL_ARM": {
-  "src/lisatools/sensitivity.py": "not set"
+  "src/lisatools/globalfit/stock/erebor/noise.py": "not set"
  },
  "MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM": {
-  "src/lisatools/sensitivity.py": "not set"
+  "src/lisatools/globalfit/stock/erebor/noise.py": "not set"
  },
  "NF": {
   "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py": "1440"
@@ -1961,13 +1971,6 @@
  },
  "NOISE_FILE": {
   "src/lisatools/globalfit/stock/erebor/fit.py": "not set"
- },
- "NOISE_MAX_ROUNDS": {
-  "src/lisatools/globalfit/staged/settings.py": "?"
- },
- "NOISE_MODE": {
-  "src/lisatools/globalfit/staged/compose.py": "?",
-  "src/lisatools/globalfit/staged/settings.py": "?"
  },
  "NOISE_SEARCH_CHECKS": {
   "src/lisatools/globalfit/staged/compose.py": "5",
@@ -2109,9 +2112,6 @@
  },
  "REPLICA_PE_WINDOW": {
   "src/lisatools/globalfit/staged/settings.py": "10"
- },
- "RESET_VALVES": {
-  "src/lisatools/globalfit/staged/settings.py": "?"
  },
  "SGWB_EIGEN_EPS_REL": {
   "src/lisatools/globalfit/stock/erebor/stochastic.py": "0.0001"
@@ -2319,11 +2319,8 @@
  "SOBBH_SWEEP_MAX_LAYERS": {
   "src/lisatools/globalfit/stock/erebor/source_runtime.py": "3.5"
  },
- "SOURCE_EVERY": {
-  "src/lisatools/globalfit/staged/settings.py": "?"
- },
  "SOURCE_SEARCH_POSITION": {
-  "src/lisatools/globalfit/staged/settings.py": "not set"
+  "src/lisatools/globalfit/staged/settings.py": "first | not set"
  },
  "SOURCE_TYPES": {
   "src/lisatools/globalfit/staged/compose.py": "<_default_src>"
@@ -2516,16 +2513,19 @@
   "src/lisatools/globalfit/moves/sobbhspecialmove.py": "0.5"
  },
  "{BRANCH}_COLD_TO_HOT_EVERY": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "125 | not set"
  },
  "{BRANCH}_DEBUG": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
+  "src/lisatools/globalfit/moves/addremovemove.py": "0",
+  "src/lisatools/globalfit/moves/psdmove.py": "0"
  },
  "{BRANCH}_DEBUG_DIR": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "<f'./gf_output/{self.branch_name}_debug/'>"
+  "src/lisatools/globalfit/moves/addremovemove.py": "<f'./gf_output/{self.branch_name}_debug/'>",
+  "src/lisatools/globalfit/moves/psdmove.py": "<f'./gf_output/{sampled[0]}_debug/'>"
  },
  "{BRANCH}_DEBUG_EVERY": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "1"
+  "src/lisatools/globalfit/moves/addremovemove.py": "1",
+  "src/lisatools/globalfit/moves/psdmove.py": "1"
  },
  "{BRANCH}_DEBUG_LOG": {
   "src/lisatools/globalfit/moves/addremovemove.py": "1"
@@ -2534,19 +2534,41 @@
   "src/lisatools/globalfit/moves/addremovemove.py": "not set"
  },
  "{BRANCH}_DEBUG_PLOT_WALKER": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "0"
+  "src/lisatools/globalfit/moves/addremovemove.py": "0",
+  "src/lisatools/globalfit/moves/psdmove.py": "0"
  },
  "{BRANCH}_EIGEN_ADAPT_MAX_FACTOR": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "100 | not set"
  },
  "{BRANCH}_EIGEN_ADAPT_MIN_VISITS": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "10"
+ },
+ "{BRANCH}_EIGEN_ADAPT_POOL": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0"
  },
  "{BRANCH}_EIGEN_ADAPT_VISITS": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "50"
+ },
+ "{BRANCH}_EIGEN_AXIS_ACC_FACTOR": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "2"
+ },
+ "{BRANCH}_EIGEN_AXIS_ACC_LOG": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0"
+ },
+ "{BRANCH}_EIGEN_AXIS_ACC_MAX": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0.5"
+ },
+ "{BRANCH}_EIGEN_AXIS_ACC_MIN": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0.1"
+ },
+ "{BRANCH}_EIGEN_AXIS_ACC_TUNE": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0"
+ },
+ "{BRANCH}_EIGEN_AXIS_ADAPT": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0"
  },
  "{BRANCH}_EIGEN_EPS_REL": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "0.0001"
  },
  "{BRANCH}_EIGEN_GRAM_EPS_REL": {
   "src/lisatools/globalfit/moves/addremovemove.py": "not set"
@@ -2555,18 +2577,19 @@
   "src/lisatools/globalfit/moves/addremovemove.py": "0.001"
  },
  "{BRANCH}_EIGEN_INFO": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set",
-  "src/lisatools/globalfit/moves/psdmove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "ll",
+  "src/lisatools/globalfit/moves/psdmove.py": "ll"
  },
  "{BRANCH}_EIGEN_REFRESH": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "10"
  },
  "{BRANCH}_EIGEN_SCOPE": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set",
-  "src/lisatools/globalfit/moves/psdmove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "walker_max",
+  "src/lisatools/globalfit/moves/psdmove.py": "cold_per_walker"
  },
  "{BRANCH}_EIGEN_TEMPER_SIGMAS": {
-  "src/lisatools/globalfit/moves/psdmove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "0",
+  "src/lisatools/globalfit/moves/psdmove.py": "1"
  },
  "{BRANCH}_IDS": {
   "src/lisatools/globalfit/stock/erebor/source_runtime.py": "not set"
@@ -2629,16 +2652,25 @@
   "src/lisatools/globalfit/moves/gb/move.py": "not set"
  },
  "{BRANCH}_LADDER_REANCHOR_NATS": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "200"
  },
  "{BRANCH}_LADDER_TMAX": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "not set",
+  "src/lisatools/globalfit/recipe.py": "not set"
+ },
+ "{BRANCH}_LADDER_TMAX_MIN": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "<LADDER_TMAX_MIN_DEFAULT>",
+  "src/lisatools/globalfit/recipe.py": "<LADDER_TMAX_MIN_DEFAULT>"
  },
  "{BRANCH}_LADDER_TOP_SNR": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "not set",
+  "src/lisatools/globalfit/recipe.py": "0"
  },
  "{BRANCH}_LADDER_TOP_SNR_REFRESH": {
   "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+ },
+ "{BRANCH}_LADDER_TOP_SNR_REFRESH_PE": {
+  "src/lisatools/globalfit/moves/addremovemove.py": "0"
  },
  "{BRANCH}_LIKELIHOOD_FANOUT": {
   "src/lisatools/globalfit/moves/walkerfanout.py": "not set"
@@ -2650,7 +2682,7 @@
   "src/lisatools/globalfit/moves/addremovemove.py": "not set"
  },
  "{BRANCH}_PROPOSAL_FRAME": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set"
+  "src/lisatools/globalfit/moves/addremovemove.py": "sampling"
  },
  "{BRANCH}_RECORD_DH": {
   "src/lisatools/globalfit/moves/addremovemove.py": "<self._record_dh_default>"
@@ -2685,10 +2717,5 @@
  },
  "{BRANCH}_VERTICAL_ADAPT_LADDER": {
   "src/lisatools/globalfit/moves/gb/propose.py": "auto"
- },
- "{BRANCH}_{BRANCH}": {
-  "src/lisatools/globalfit/moves/addremovemove.py": "not set",
-  "src/lisatools/globalfit/moves/psdmove.py": "not set",
-  "src/lisatools/globalfit/recipe.py": "not set"
  }
 }
