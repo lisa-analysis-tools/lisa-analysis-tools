@@ -1,14 +1,10 @@
 [
  {
-  "name": "issue5",
-  "run": "python $CODE/mbh_accuracy.py --issue --days 30 --dt 5 --points 12 --out issue5.json"
+  "name": "equal",
+  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits equal --days 6 --merger 4 --dt 5 2.5 --no-shift --conventions --check 1:20 8:20 --scales 192 --out equal.json"
  },
  {
-  "name": "issue2p5",
-  "run": "python $CODE/mbh_accuracy.py --issue --days 30 --dt 2.5 --points 10 --out issue2p5.json"
- },
- {
-  "name": "test",
-  "run": "T=../LISAanalysistools/tests/test_mbh_paths_accuracy.py; python -m pytest -s -q --durations=5 -p no:cacheprovider $T; cp $CODE/waveformbase_repaired.txt $(python -c 'import lisatools.sources.waveformbase as w; print(w.__file__)'); echo REPAIRED; python -m pytest -s -q --durations=5 -p no:cacheprovider $T"
+  "name": "equalshort",
+  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits equal --days 3 --merger 2 --dt 5 --no-shift --conventions --check 1:20 --scales 192 --out equalshort.json"
  }
 ]
