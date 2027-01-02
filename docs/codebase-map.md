@@ -234,9 +234,12 @@ which picks `_few2.py` or `_few3.py` by the installed version.
 `tests/test_light_import.py` and `tests/test_dependencies.py` check this.
 
 **JAX subpackage.** `jax/response/` (`JaxAmpPhaseSource`, projection, tdi_config,
-amp_phase_extract) + `jax/wdm/` (wdm_settings/domain, wavelet_lookup,
-fast_inner). Pure-Python; no compiled wheel. Designed with JAX-native idioms
-and validated against C++ at the inner-product level (see §7).
+amp_phase_extract, tdi_on_the_fly) + `jax/wdm/` (the chunked heterodyne for any
+source in `chunked_het.py`, with its gradient and second derivatives;
+wdm_settings/domain, wavelet_lookup, fast_inner). Pure-Python; no compiled wheel.
+Designed with JAX-native idioms and validated against C++ at the inner-product
+level (`tests/test_jax_chunked_het.py`, `tests/test_tdi_fly_against_jax.py`; see §7).
+Downstream backends (`gbgpu_jax`) are built from `jax/backend.py`.
 
 ---
 

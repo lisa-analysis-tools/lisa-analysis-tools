@@ -44,6 +44,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - A joint fit of a light curve and gravitational waves: `lisatools.sampling.joint`. (#52,
   `mcoughlin`)
 - JAX functions for orbits, response, transforms and noise: `lisatools.jax`.
+- The chunked-heterodyne likelihood in the wavelet domain in JAX, for any source that you write:
+  `lisatools.jax.wdm.chunked_het`. It agrees with the C++ code to 1e-12, and has the first and second
+  derivatives. For galactic binaries, use `GBWDMComputations(..., force_backend="jax")` of gbgpu with
+  `get_ll_grad_wdm` and `hessian_wdm`.
 - `lisatools_citations` prints the papers behind the parts you use, as BibTeX.
 - Orbits can take their frame, their start time and the step of their grid as arguments.
 - `ResponseWrapper(Tobs=None)` takes the length from the waveform. (#104, an idea of `jonahg17`)
