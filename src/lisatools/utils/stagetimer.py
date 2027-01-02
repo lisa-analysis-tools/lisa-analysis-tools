@@ -26,6 +26,7 @@ Example:
     >>> set_mode("off")
 """
 
+import collections
 import os
 import warnings
 
@@ -123,17 +124,18 @@ set_first_mode(_first_mode)
 
 
 def stage(name: str, xp=None):
-    """:func:`gpubackendtools.stagetimer.stage`. ``xp`` is not used: ``bbhx.mbhtdionfly`` still gives it."""
+    """``with stage("name"): ...``, see :func:`gpubackendtools.stagetimer.stage`.
+
+    ``xp`` is not used. The first version of this module had it, and BBHx 2.0.0b1 passes it.
+    """
     return _timer.stage(name)
 
 
-# The names of the first version of this module
-
-#: ``bbhx.mbhtdionfly`` imports these three; without them ``USE_TDIONFLY=1`` cannot start. Nothing is
-#: added up in them: :func:`stage` times the stages of that module as all others.
+# The names of the first version of this module. BBHx 2.0.0b1 imports all of them, and adds to the two
+# dictionaries only if TIMING is true. Its stages are in the one report.
 TIMING = False
-TIMERS: dict = {}
-TIMER_COUNTS: dict = {}
+TIMERS = collections.defaultdict(float)
+TIMER_COUNTS = collections.defaultdict(int)
 
 
 def record(name: str, dt: float) -> None:

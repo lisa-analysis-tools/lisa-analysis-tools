@@ -42,9 +42,14 @@ class JaxAmpPhaseSource(abc.ABC):
         inc_index (int): Index of the inclination in ``params`` (default 5).
         psi_index (int): Index of the polarization angle (default 6).
         lam_index (int): Index of the sky longitude (default 7).
-        beta_index (int): Index of the sky latitude (default 8). The defaults
-            match the GB layout ``(amp, f0, fdot, fddot, phi0, inc, psi, lam,
-            beta)``.
+        beta_index (int): Index of the sky latitude (default 8).
+        f0_index (int): Index of the frequency near which the signal lies, as
+            ``f0_index`` of the C++ class (default 1). The defaults match the GB
+            layout ``(amp, f0, fdot, fddot, phi0, inc, psi, lam, beta)``.
+
+    Two sources of the same class with the same attributes are equal. Compiled
+    functions are kept per source, so an attribute has to be hashable, and may not
+    change after the source is made.
 
     Example:
         .. code-block:: python
@@ -74,6 +79,16 @@ class JaxAmpPhaseSource(abc.ABC):
     psi_index: int = 6
     lam_index: int = 7
     beta_index: int = 8
+    f0_index: int = 1
+
+    def _key(self):
+        return tuple(sorted(vars(self).items()))
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other._key() == self._key()
+
+    def __hash__(self):
+        return hash((type(self), self._key()))
 
     # ----------------------------------------------------------------
     # Per-sample physics. Subclasses MUST override.
