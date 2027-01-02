@@ -430,10 +430,8 @@ def wdm_het_fill_global_jax(
     Args:
         params_batch: ``(num_bin, source.n_params)`` parameters.
         factors: ``(num_bin,)`` multipliers (``+1`` add, ``-1`` remove).
-        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo, source, orbits,
-            tdi_config, wdm_window, Nf, Nt_sub, N_sparse, dt, T_chunk, tukey_alpha,
-            m_band_half_width: See :func:`wdm_het_get_ll_jax`.
-        Nt: WDM time pixels of the full grid.
+        chunk_t_starts, chunk_keep_lo, chunk_keep_hi, chunk_n_global_lo: The chunks, and all the
+            other arguments: see :func:`wdm_het_get_ll_jax`.
 
     Returns:
         jnp.ndarray: ``(nchannels, Nf, Nt)``.

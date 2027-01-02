@@ -1324,9 +1324,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
         data minus the template.
 
         Args:
-            params, wdm_holder, data_index, noise_index, convert_to_ra_dec, grid_dim,
-            use_layer_groups, group_band_layers, margin_layers, m_band_half_width: See
-                :meth:`get_ll_grad_wdm`.
+            params, wdm_holder, data_index, noise_index: See :meth:`get_ll_grad_wdm`.
+            convert_to_ra_dec, grid_dim, use_layer_groups, group_band_layers, margin_layers: The same.
+            m_band_half_width: The same.
             chunk: Binaries per call, to save memory. ``None`` (default) takes all at once.
             psd_fix: Return ``|-H|`` instead, with the absolute values of the eigenvalues. It is
                 symmetric and positive, so it can be the metric of a sampler. The parameters have
@@ -1380,9 +1380,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
 
         Args:
             params_add, params_remove: ``(num_bin, nparams)`` arrays.
-            wdm_holder, data_index, noise_index, convert_to_ra_dec, grid_dim,
-            use_layer_groups, group_band_layers, margin_layers, m_band_half_width: See
-                :meth:`get_ll_wdm`.
+            wdm_holder, data_index, noise_index, convert_to_ra_dec, grid_dim: See :meth:`get_ll_wdm`.
+            use_layer_groups, group_band_layers, margin_layers, m_band_half_width: The same.
 
         Returns:
             tuple: ``(grad_add, grad_remove)``, each ``(num_bin, nparams)``.
