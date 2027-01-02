@@ -30,7 +30,7 @@ jobs:
       - name: Compilers
         run: |
           dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V libnvjitlink-$V
           dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
       - name: Sources
         run: |
