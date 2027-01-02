@@ -19,22 +19,26 @@ from __future__ import annotations
 
 import sys
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..configure import configure_jax
+from ..configure import configure_jax, warn_once
 from ..response.tdi_on_the_fly import copy_into
 from . import chunked_het as kernels
 
 
 def as_jax(array):
-    """``array`` as a JAX array: without a copy from CuPy, through ``jax.numpy.asarray`` otherwise."""
+    """``array`` as a JAX array: without a copy from CuPy if possible, else ``jax.numpy.asarray``."""
     cupy = sys.modules.get("cupy")
     if cupy is not None and isinstance(array, cupy.ndarray):
-        import jax
-
         array.device.synchronize()
-        return jax.dlpack.from_dlpack(array)
+        try:
+            return jax.dlpack.from_dlpack(array)
+        except Exception as exc:       # for example JAX without CUDA support
+            warn_once("to_jax", "CuPy arrays go to JAX through the host, which is slow (%s: %s).",
+                      type(exc).__name__, exc)
+            array = array.get()
     return jnp.asarray(array)
 
 
