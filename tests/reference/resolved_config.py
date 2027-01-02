@@ -3,10 +3,12 @@
 Two records:
 
 * one per run (``resolve_run``): the launcher's exports, every settings field of the
-  fit the driver composes from them, and the recipe;
-* one for the code (``scan_knobs``): every environment variable the package and the
-  driver read, with the default written at each place it is read. Many defaults are
-  plain ``os.environ.get(NAME, default)`` calls and appear in no settings field.
+  fit the driver composes from them, and the recipe. The fields are those before the
+  build, which replaces some of them. ``general.dt`` is one: the record has the class
+  default 5.0, and the build sets 2.5 s for the mojito data (``adjust_general``);
+* one for the code (:func:`tests.reference.env_reads.scan`): every environment variable the package
+  and the script of the launchers read, with the default at each place. Many of them appear in no
+  settings field.
 
 Regenerate the committed records, after a reviewed change of configuration::
 
@@ -14,7 +16,6 @@ Regenerate the committed records, after a reviewed change of configuration::
 """
 
 import argparse
-import ast
 import dataclasses
 import functools
 import hashlib
@@ -24,6 +25,8 @@ import os
 import re
 import subprocess
 import sys
+
+from tests.reference import env_reads
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.path.join(ROOT, "tests", "data", "reference")
@@ -154,47 +157,6 @@ def check_package(folder):
                            f"{folder}. Install this checkout (pip install -e .) to run them.")
 
 
-# ---- the code's own defaults -----------------------------------------------
-
-_KNOB = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
-
-
-def _reads_environment(call):
-    """The knob name if ``call`` looks like an environment read, else ``None``."""
-    if not call.args or not isinstance(call.args[0], ast.Constant):
-        return None
-    name = call.args[0].value
-    if not (isinstance(name, str) and _KNOB.match(name)):
-        return None
-    func = ast.unparse(call.func)
-    last = func.rsplit(".", 1)[-1]
-    if last in ("get", "setdefault", "pop"):
-        return name if "environ" in func else None
-    return name if "env" in last.lower() else None
-
-
-def scan_knobs():
-    """``{knob: ["file: call", ...]}`` for every literal environment read."""
-    files = [DRIVER]
-    for folder, _, names in os.walk(os.path.join(ROOT, "src", "lisatools")):
-        files += [os.path.join(folder, n) for n in names if n.endswith(".py")]
-    found = {}
-    for path in sorted(files):
-        with open(path) as fh:
-            tree = ast.parse(fh.read())
-        where = os.path.relpath(path, ROOT)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = _reads_environment(node)
-                if name:
-                    found.setdefault(name, []).append(f"{where}: {ast.unparse(node)}")
-            elif (isinstance(node, ast.Subscript) and "environ" in ast.unparse(node.value)
-                  and isinstance(node.slice, ast.Constant)):
-                found.setdefault(str(node.slice.value), []).append(
-                    f"{where}: {ast.unparse(node)}")
-    return {k: sorted(v) for k, v in sorted(found.items())}
-
-
 # ---- compare and write -------------------------------------------------------
 
 def differences(old, new, path=""):
@@ -241,7 +203,7 @@ if __name__ == "__main__":
     if options.emit:
         _emit()
     elif options.write:
-        _write("knobs", scan_knobs())
+        env_reads.write()
         for run in RUNS:
             _write(f"resolved_{run}", resolve_run(run))
     else:

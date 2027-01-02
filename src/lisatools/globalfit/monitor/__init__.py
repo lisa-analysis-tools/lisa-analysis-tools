@@ -10,8 +10,7 @@ Where it runs:
 
 - In the 9mo/12mo jobs, on the dedicated monitor rank
   (``GF_MONITOR_RANK=1``, :mod:`~lisatools.globalfit.monitor.rank`): every
-  ``GF_MONITOR_ITER`` (10) saves, with ``GF_MONITOR_AFTER_SAVE=1``, a
-  memory-guarded child process (:mod:`~lisatools.globalfit.monitor.buildguard`)
+  ``GF_MONITOR_ITER`` (10) saves, with ``GF_MONITOR_AFTER_SAVE=1``, it
   runs :func:`~lisatools.globalfit.monitor.hooks.build_products`, which calls
   :func:`build_monitor` and then the snapshot builder
   (:func:`~lisatools.globalfit.monitor.snapshot.build_snapshot`). Without a
@@ -99,6 +98,7 @@ import sys
 import time
 from logging import getLogger
 from typing import Optional
+from ...utils.env_register import read_env
 
 logger = getLogger(__name__)
 
@@ -205,7 +205,7 @@ def resolve_mojito_path(run_dir=None, explicit=None):
     hit = _mojito_try(explicit)
     if hit:
         return hit, "--mojito"
-    hit = _mojito_try(os.environ.get("MOJITO_INFO_PATH"))
+    hit = _mojito_try(read_env("MOJITO_INFO_PATH"))
     if hit:
         return hit, "MOJITO_INFO_PATH"
     if run_dir:
@@ -213,7 +213,7 @@ def resolve_mojito_path(run_dir=None, explicit=None):
         if hit:
             return hit, "the run's own run_settings.log"
     for name in ("MOJITO_CAT", "MOJITO_DATA_PATH", "MOJITO_CACHE_DIR"):
-        v = os.environ.get(name)
+        v = read_env(name, None)
         if v:
             # MOJITO_CAT may name the catalogue FILE; its tree is two up.
             v = os.path.expanduser(v)
@@ -345,6 +345,48 @@ def describe_run(run_dir: str) -> Optional[str]:
     except Exception as e:                        # noqa: BLE001
         logger.debug("describe_run failed: %r", e)
         return None
+
+
+#: The branches that the full page reads. It has no version without one of them.
+FULL_PAGE_BRANCHES = ("psd", "galfor", "gb", "vgb")
+
+
+def missing_for_full_page(run_dir: str) -> tuple:
+    """The branches in :data:`FULL_PAGE_BRANCHES` that the store of ``run_dir`` lacks.
+
+    Empty as well when there is no store, or none that can be read: the page then
+    says what is wrong itself.
+
+    Args:
+        run_dir: The run directory.
+
+    Returns:
+        tuple: Names of branches, e.g. ``("gb", "vgb")`` for a fit of the noise only.
+    """
+    import glob as _glob
+
+    try:
+        import h5py
+
+        cands = [p for p in _glob.glob(os.path.join(run_dir, "*.h5"))
+                 if "testing" in os.path.basename(p)
+                 and "CORRUPT" not in p and "backup" not in p]
+        with h5py.File(max(cands, key=os.path.getmtime), "r") as f:
+            names = {n.decode() if isinstance(n, bytes) else str(n)
+                     for n in f["global_fit"].attrs["branch_names"]}
+    except Exception as e:                        # noqa: BLE001
+        logger.debug("missing_for_full_page failed: %r", e)
+        return ()
+    return tuple(b for b in FULL_PAGE_BRANCHES if b not in names)
+
+
+def short_page_instead(run_dir: str) -> Optional[str]:
+    """Why :func:`build_monitor` builds the short page for ``run_dir``; ``None`` if it does not."""
+    missing = missing_for_full_page(run_dir)
+    if not missing:
+        return None
+    return (f"the full page needs the branches {', '.join(FULL_PAGE_BRANCHES)}, and this "
+            f"fit has no {', '.join(missing)}. Building the short page instead.")
 
 
 #: The generator looks for this EXACT name, in the run directory then the
@@ -486,7 +528,7 @@ def build_truth_set(run_dir, extra_argv=()):
     # to the ANALYTIC ephemeris and then died on the catalogue, which is
     # exactly what happened on the cluster (2026-09-27): "env set: NONE".
     _moj, _src = resolve_mojito_path(run_dir=run_dir)
-    _saved = os.environ.get("MOJITO_INFO_PATH")
+    _saved = read_env("MOJITO_INFO_PATH")
     if _moj:
         os.environ["MOJITO_INFO_PATH"] = _moj
         logger.info("build_truth: mojito data from %s (%s)", _moj, _src)
@@ -572,8 +614,8 @@ def build_monitor_in_process(run_dir: str, out_path: str,
     from ._add_info import ENV as _ADD_ENV
 
     argv = [generator_path(), str(run_dir), str(out_path)]
-    saved_argv, saved_env = sys.argv, os.environ.get("MOJITO_INFO_PATH")
-    saved_add = os.environ.get(_ADD_ENV)
+    saved_argv, saved_env = sys.argv, read_env("MOJITO_INFO_PATH")
+    saved_add = read_env(_ADD_ENV, None)
     _moj, _src = resolve_mojito_path(run_dir=run_dir, explicit=mojito)
     sys.argv = argv
     if _moj:
@@ -688,6 +730,10 @@ def build_monitor(run_dir: str, out_path: Optional[str] = None, *,
     page then falls back to the analytic PSD injection and drops the
     residual-spectrum and data / template / residual panels.
 
+    A fit without noise, foreground, galactic binaries or verification binaries
+    (:data:`FULL_PAGE_BRANCHES`) gets the SHORT page, at the same path, and a
+    warning says so: the full page cannot be drawn without them.
+
     Args:
         run_dir: The run directory (made absolute).
         out_path: Output HTML. Default ``None`` is
@@ -722,6 +768,10 @@ def build_monitor(run_dir: str, out_path: Optional[str] = None, *,
     """
     run_dir = os.path.abspath(str(run_dir))
     out_path = out_path or default_out_path(run_dir)
+    why = short_page_instead(run_dir)
+    if why:
+        logger.warning("monitor: %s", why)
+        return build_short_monitor(run_dir, out_path, mojito=mojito, check=check)
     tmp = out_path + ".tmp"
     st = time.perf_counter()
     # RESOLVE THE MOJITO TREE HERE, so "export MOJITO_INFO_PATH first" is
@@ -753,8 +803,7 @@ def build_monitor(run_dir: str, out_path: Optional[str] = None, *,
     # GF_MONITOR_SUBPROCESS=1 is the escape hatch for a caller that wants
     # the ~2.5 GB peak and any matplotlib fault kept out of its own
     # process -- the saver rank is the case that might.
-    _inproc = in_process and os.environ.get(
-        "GF_MONITOR_SUBPROCESS", "0").strip() not in ("1", "true", "yes", "on")
+    _inproc = in_process and read_env("GF_MONITOR_SUBPROCESS").strip() not in ("1", "true", "yes", "on")
     try:
         if _inproc:
             build_monitor_in_process(run_dir, tmp, mojito=_moj, add_info=add_info)

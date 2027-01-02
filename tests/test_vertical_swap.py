@@ -56,10 +56,12 @@ class _FakeSorter:
     # sweep-level integration coverage for it. See
     # tests/test_cell_label_deferred.py for the unit-level composition.
     xp = np
+    nleaves_max = 1000          # far more places than sources: no swap is refused for them
     _deferred_labels = None
     begin_cell_label_window = BandSorter.begin_cell_label_window
     flush_cell_labels = BandSorter.flush_cell_labels
-    _defer_exchange = BandSorter._defer_exchange
+    relabel_cells_batch = BandSorter.relabel_cells_batch
+    _defer_relabel = BandSorter._defer_relabel
     _assert_cell_labels_flushed = BandSorter._assert_cell_labels_flushed
 
     def __init__(self, temp_inds, walker_inds, band_inds, nwalkers):
@@ -85,36 +87,6 @@ class _FakeSorter:
                 self.temp_inds, self.walker_inds, self.band_inds
             )
         )
-
-    def exchange_cell_labels(self, sa, ta, wa, sb, tb, wb, bands=None):
-        """Real semantics: both membership maps computed before mutation."""
-        if self._deferred_labels is not None:
-            self._defer_exchange(sa, ta, wa, sb, tb, wb)
-            return
-        keep_a = np.isin(self.special_band_inds, np.atleast_1d(sa))
-        keep_b = np.isin(self.special_band_inds, np.atleast_1d(sb))
-        self.special_band_inds[keep_a] = np.atleast_1d(sb)[0]
-        self.temp_inds[keep_a] = tb
-        self.special_band_inds[keep_b] = np.atleast_1d(sa)[0]
-        self.temp_inds[keep_b] = ta
-
-    def exchange_cell_labels_batch(self, sa, ta, wa, sb, tb, wb,
-                                   bands=None):
-        """Batch = pairwise loop over this fake's own exchange (the real
-        primitive's equivalence is pinned by
-        BatchExchangeEquivalenceTest against the REAL BandSorter)."""
-        if self._deferred_labels is not None:
-            self._defer_exchange(sa, ta, wa, sb, tb, wb)
-            return
-        sa, sb = np.atleast_1d(sa), np.atleast_1d(sb)
-        ta, tb = np.atleast_1d(ta), np.atleast_1d(tb)
-        wa, wb = np.atleast_1d(wa), np.atleast_1d(wb)
-        for k in range(sa.size):
-            self.exchange_cell_labels(
-                sa[k:k + 1], int(ta[k]), wa[k:k + 1],
-                sb[k:k + 1], int(tb[k]), wb[k:k + 1],
-                bands=None if bands is None
-                else np.atleast_1d(bands)[k:k + 1])
 
     # a vertical swap must never reach for the template twin: the in-model
     # buffer has none (use_template_arr is True only inside run_tempering)
@@ -183,47 +155,10 @@ class VerticalKnobTest(unittest.TestCase):
                 _resolve_temper_vertical("gb", None)
 
 
-class VerticalPairsTest(unittest.TestCase):
-    def test_pairs_are_same_walker_same_band_adjacent_temps(self):
-        mv = _make_move()
-        t, w, b = _rows()
-        hot, cold = mv._vertical_pairs(t, w, b)
-        self.assertEqual(len(hot), NTEMPS - 1)
-        for h, c in zip(hot, cold):
-            self.assertEqual(t[h], t[c] + 1)
-            self.assertEqual(w[h], w[c])
-            self.assertEqual(b[h], b[c])
-
-    def test_no_pair_across_different_walkers(self):
-        """Different walkers means different data slabs -- never a pair."""
-        mv = _make_move()
-        t = np.array([0, 1])
-        w = np.array([0, 1])          # <- differs
-        b = np.array([1, 1])
-        hot, cold = mv._vertical_pairs(t, w, b)
-        self.assertEqual(len(hot), 0)
-
-    def test_no_pair_across_different_bands(self):
-        mv = _make_move()
-        t = np.array([0, 1])
-        w = np.array([0, 0])
-        b = np.array([1, 2])          # <- differs
-        hot, cold = mv._vertical_pairs(t, w, b)
-        self.assertEqual(len(hot), 0)
-
-    def test_non_adjacent_temps_are_not_paired(self):
-        mv = _make_move()
-        t = np.array([0, 2])
-        w = np.array([0, 0])
-        b = np.array([1, 1])
-        hot, cold = mv._vertical_pairs(t, w, b)
-        self.assertEqual(len(hot), 0)
-
-
 class _SweepFixture:
     """A single (walker, band) column with one picked row per temperature."""
 
-    def __init__(self, ll, seed=3, base=None):
+    def __init__(self, ll, seed=3, base=None, rows=None):
         # ``ll`` = per-row add-delta ll_ref; ``base`` = per-row source-free
         # slab likelihood L_free = -<r|r>/2 (zeros by default, so L_with ==
         # ll_ref and the ratio tests read directly in ``ll``).
@@ -231,8 +166,8 @@ class _SweepFixture:
         self.base = (
             np.zeros(NTEMPS) if base is None else np.asarray(base, dtype=float)
         )
-        self.t, self.w, self.b = _rows()
-        self.slots = np.arange(NTEMPS, dtype=int)
+        self.t, self.w, self.b = (np.array(a) for a in rows or _rows())
+        self.slots = np.arange(len(self.t), dtype=int)
         self.band_temps = _ladder()
         self.beta = self.band_temps[self.b, self.t].copy()
         self.ll_ref = np.asarray(ll, dtype=float)
@@ -247,13 +182,44 @@ class _SweepFixture:
             "rep0": np.zeros(NTEMPS, dtype=int),
         }
 
-    def sweep(self, parity=0):
+        self.census = None
+
+    def sweep(self):
+        """One pass over the picked rows (``GB_TEMPER_ALL_RUNGS`` off)."""
+        with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": "0"}):
+            table = self.mv._vertical_block_table(
+                self.sorter, None, None, self.base, self.t, self.w, self.b)
         return self.mv._vertical_swap_sweep(
             self.sorter, self.band_temps, self.t, self.w, self.b,
             self.slots, self.beta, self.ll_ref, self.ll_change,
-            self.prop, self.acc, self.cell_ll, parity,
-            cell_ll_base=self.base,
+            self.prop, self.acc, self.cell_ll, table,
+            census=self.census, cell_ll_base=self.base,
         )
+
+
+class WhoSwapsWithWhomTest(unittest.TestCase):
+    """Partners share walker and sub-band and are neighbours in temperature."""
+
+    def _proposed(self, t, w, b):
+        fx = _SweepFixture(ll=np.zeros(len(t)), rows=(t, w, b))
+        fx.census = fx.mv._vertical_census_new(NTEMPS)
+        fx.sweep()
+        fx.mv._vertical_census_flush(fx.census)
+        return fx.census["prop_by_rung"].tolist()
+
+    def test_a_full_column(self):
+        self.assertEqual(self._proposed(*_rows()), [1] * (NTEMPS - 1))
+
+    def test_no_pair_across_different_walkers(self):
+        """Different walkers means different data slabs -- never a pair."""
+        self.assertEqual(self._proposed([0, 1], [0, 1], [1, 1]), [0] * (NTEMPS - 1))
+
+    def test_no_pair_across_different_bands(self):
+        self.assertEqual(self._proposed([0, 1], [0, 0], [1, 2]), [0] * (NTEMPS - 1))
+
+    def test_non_adjacent_temps_are_not_paired(self):
+        """Only picked rows take part here: the rung between has no total."""
+        self.assertEqual(self._proposed([0, 2], [0, 0], [1, 1]), [0] * (NTEMPS - 1))
 
 
 class VerticalSweepTest(unittest.TestCase):
@@ -266,7 +232,7 @@ class VerticalSweepTest(unittest.TestCase):
         """
         # temps 0..3, betas 1, .5, .25, .125; give t=1 a much better ll
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
-        n = fx.sweep(parity=0)          # pairs with cold rung even: (1,0),(3,2)
+        n = fx.sweep()
         self.assertGreaterEqual(n, 1)
         # the good model moved DOWN to the cold rung
         self.assertEqual(fx.t[1], 0)
@@ -276,15 +242,15 @@ class VerticalSweepTest(unittest.TestCase):
 
     def test_strongly_unfavourable_swap_is_rejected(self):
         """Cold rung already far better -> exponent very negative."""
-        fx = _SweepFixture(ll=[-10.0, -1e6, -10.0, -1e6])
-        n = fx.sweep(parity=0)
+        fx = _SweepFixture(ll=[-10.0, -1e6, -2e6, -3e6])
+        n = fx.sweep()
         self.assertEqual(n, 0)
         np.testing.assert_array_equal(fx.t, np.arange(NTEMPS))
 
     def test_no_likelihood_and_no_template_buffer_touched(self):
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         ll_before = fx.ll_ref.copy()
-        fx.sweep(parity=0)
+        fx.sweep()
         # the ratio is closed form: lls are READ, never recomputed
         np.testing.assert_array_equal(fx.ll_ref, ll_before)
         self.assertFalse(fx.sorter.touched_template_buffer)
@@ -292,7 +258,7 @@ class VerticalSweepTest(unittest.TestCase):
     def test_sorter_labels_stay_self_consistent(self):
         """The block-boundary barrier's invariant."""
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
-        fx.sweep(parity=0)
+        fx.sweep()
         self.assertTrue(bool(fx.sorter.special_index_check))
         t_unpacked, _, _ = unpack_special_index(
             fx.sorter.special_band_inds, NWALKERS
@@ -309,7 +275,7 @@ class VerticalSweepTest(unittest.TestCase):
         """
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         before = fx.sorter.temp_inds.copy()
-        n = fx.sweep(parity=0)
+        n = fx.sweep()
         self.assertGreaterEqual(n, 1)
         after = fx.sorter.temp_inds
         self.assertTrue(
@@ -327,17 +293,18 @@ class VerticalSweepTest(unittest.TestCase):
         )
 
     def test_per_cell_ledgers_follow_the_model(self):
-        """ll_change_log / counters are keyed by cell and must trade too."""
+        """ll_change_log / counters are keyed by cell. The counters trade, and a label is
+        credited its steps and the jump to the cell that it has now."""
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         w0, b0 = fx.w[0], fx.b[0]
         fx.ll_change[0, w0, b0] = 7.0     # cold cell's credit
         fx.ll_change[1, w0, b0] = 9.0     # hot cell's credit
         fx.prop[1][0, w0, b0] = 3
         fx.prop[1][1, w0, b0] = 5
-        n = fx.sweep(parity=0)
+        n = fx.sweep()
         self.assertGreaterEqual(n, 1)
-        self.assertEqual(fx.ll_change[0, w0, b0], 9.0)
-        self.assertEqual(fx.ll_change[1, w0, b0], 7.0)
+        self.assertEqual(fx.ll_change[0, w0, b0], (-10.0 + 9.0) - -100.0)
+        self.assertEqual(fx.ll_change[1, w0, b0], (-100.0 + 7.0) - -10.0)
         self.assertEqual(fx.prop[1][0, w0, b0], 5)
         self.assertEqual(fx.prop[1][1, w0, b0], 3)
 
@@ -346,7 +313,7 @@ class VerticalSweepTest(unittest.TestCase):
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         spec_before = fx.cell_ll["spec"].copy()
         ll0_before = fx.cell_ll["ll0"].copy()
-        n = fx.sweep(parity=0)
+        n = fx.sweep()
         self.assertGreaterEqual(n, 1)
         self.assertEqual(fx.cell_ll["spec"][0], spec_before[1])
         self.assertEqual(fx.cell_ll["spec"][1], spec_before[0])
@@ -356,28 +323,17 @@ class VerticalSweepTest(unittest.TestCase):
     def test_beta_matches_the_new_temperature(self):
         """Hazard 2: a stale beta would score later repeats wrongly."""
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
-        fx.sweep(parity=0)
+        fx.sweep()
         np.testing.assert_allclose(
             fx.beta, fx.band_temps[fx.b, fx.t],
             err_msg="beta must be re-derived from the post-swap temperature",
         )
 
-    def test_parity_keeps_each_row_in_at_most_one_pair(self):
-        """Adjacent pairs overlap; parity is what makes the sweep disjoint."""
-        mv = _make_move()
-        t, w, b = _rows()
-        hot, cold = mv._vertical_pairs(t, w, b)
-        for parity in (0, 1):
-            sel = (t[cold] % 2) == parity
-            rows = np.concatenate([hot[sel], cold[sel]])
-            self.assertEqual(len(rows), len(set(rows.tolist())),
-                             f"parity {parity} reused a row")
-
     def test_ladder_is_never_modified(self):
         """_adapt_band_temps stays exclusive to run_tempering."""
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         before = fx.band_temps.copy()
-        fx.sweep(parity=0)
+        fx.sweep()
         np.testing.assert_array_equal(fx.band_temps, before)
 
 
@@ -540,7 +496,7 @@ class VerticalWiringTest(unittest.TestCase):
         h = self._harness()
         _FakeBuffer, _make_move = h._FakeBuffer, h._make_move
 
-        n_src = 8
+        n_src = NTEMPS        # one source per rung, so that the sorter's arrays have one length
         # ONE (walker, band) column, one picked row per temperature: the
         # only shape in which vertical partners exist at all.
         t = np.arange(NTEMPS)
@@ -729,6 +685,94 @@ class VerticalWiringTest(unittest.TestCase):
             _SafeOverride.__new__(_SafeOverride)._inmodel_labels_deferrable)
 
 
+class WhenASweepRunsTest(unittest.TestCase):
+    """The passes of whole blocks: when they run, and that each tries every pair.
+
+    With swaps tied to the refit, a block of 25 repeats, as in parameter
+    estimation, sweeps only when it opens. That sweep used to take the pairs
+    (0,1), (2,3), ... alone.
+    """
+
+    def _block(self, n_rep, *, at_refit=True, sighet=True, vertical=True):
+        """``(repeats done before each sweep, proposals per pair, buffer calls)``."""
+        wiring = VerticalWiringTest()
+        h = wiring._harness()
+        make_move, seen, done, calls = h._make_move, [], [0], []
+
+        def move_with_refits(*args, **kwargs):
+            mv = make_move(*args, **kwargs)
+            mv.sighet_refresh_every = 25
+            mv.sighet_refresh_dphase, mv.sighet_refresh_min_beta = np.inf, 0.0
+            mv.sighet_trust_dlna = 0.0
+            # nothing has drifted far enough: a refit tick is one all the same
+            mv._sighet_drift_metrics = lambda curr, ref, leaf: (np.zeros(len(curr)),) * 2
+            sweep, propose = mv._vertical_swap_sweep, mv.in_model_proposal
+
+            def counted_sweep(*a, **k):
+                seen.append(done[0])
+                return sweep(*a, **k)
+
+            def counted_propose(*a, **k):
+                done[0] += 1
+                return propose(*a, **k)
+
+            mv._vertical_swap_sweep, mv.in_model_proposal = counted_sweep, counted_propose
+            return mv
+
+        class Buffer(h._FakeBuffer):
+            def setup_in_model_likelihood(self, *a, **k):
+                return sighet
+
+            def get_add_ll(self, *a, **k):
+                calls.append("get_add_ll")
+                return super().get_add_ll(*a, **k)
+
+            def band_likelihoods(self, *a, **k):
+                calls.append("band_likelihoods")
+                return super().band_likelihoods(*a, **k)
+
+        env = {"GB_TEMPER_VERTICAL_AT_REFIT": str(int(at_refit)), "GB_TEMPER_ALL_RUNGS": "1"}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(h, "_make_move", move_with_refits), \
+                mock.patch.object(h, "_FakeBuffer", Buffer):
+            mv, sorter, _, picked = wiring._problem(n_rep, vertical=vertical)
+        self.assertTrue(bool(sorter.special_index_check))
+        np.testing.assert_array_equal(np.sort(sorter.temp_inds), np.sort(picked["temp_inds"]))
+        proposed = getattr(mv, "_vert_ladder_prop", None)
+        return seen, None if proposed is None else proposed.sum(axis=0).tolist(), calls
+
+    def test_a_block_of_25_repeats_sweeps_when_it_opens(self):
+        seen, proposed, _ = self._block(25)
+        self.assertEqual(seen, [0])
+        self.assertEqual(proposed, [1] * (NTEMPS - 1))
+
+    def test_a_longer_block_goes_on_at_its_refits(self):
+        """The last repeat has no refit: the next block opens with a sweep."""
+        seen, proposed, _ = self._block(100)
+        self.assertEqual(seen, [0, 25, 50, 75])
+        self.assertEqual(proposed, [4] * (NTEMPS - 1))
+
+    def test_without_the_refit_rule_every_repeat_sweeps(self):
+        seen, proposed, _ = self._block(6, at_refit=False)
+        self.assertEqual(seen, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(proposed, [6] * (NTEMPS - 1))
+
+    def test_an_engine_without_a_reference_sweeps_at_every_repeat(self):
+        """It never refits; with the rule alone it would never swap."""
+        self.assertEqual(self._block(6, sighet=False)[0], [1, 2, 3, 4, 5, 6])
+
+    def test_a_pass_adds_no_likelihood_call(self):
+        """One measurement of the slabs per block, however many passes; the scoring
+        calls are those of a block without swaps."""
+        for n_rep in (25, 100):
+            with self.subTest(n_rep):
+                off = self._block(n_rep, vertical=False)
+                on = self._block(n_rep)
+                self.assertEqual(off[0], [])
+                self.assertEqual(on[2].count("get_add_ll"), off[2].count("get_add_ll"))
+                self.assertEqual(on[2].count("band_likelihoods"), 1)
+
+
 class _RealMethodSorter:
     """Duck-typed state carrying ONLY what the real BandSorter label
     methods touch, so the real (unbound) exchange methods can run against
@@ -739,6 +783,7 @@ class _RealMethodSorter:
     # (GB_CELL_LABEL_DEFERRED); None keeps this fixture on the immediate
     # path, which is what this suite pins
     _deferred_labels = None
+    relabel_cells_batch = BandSorter.relabel_cells_batch
 
     def __init__(self, t, w, b, nwalkers):
         self.temp_inds = np.asarray(t).copy()
@@ -749,67 +794,41 @@ class _RealMethodSorter:
             self.temp_inds, self.walker_inds, self.band_inds, nwalkers)
 
 
-class BatchExchangeEquivalenceTest(unittest.TestCase):
-    """exchange_cell_labels_batch == K sequential pairwise calls.
+class RelabelCellsTest(unittest.TestCase):
+    """``relabel_cells_batch`` moves a permutation of cells in one table pass.
 
-    The orchestration audit (2026-08-27): the vertical sweep called
-    exchange_cell_labels once PER ACCEPTED SWAP -- 2 full-table isin + 2
-    int() syncs + 2 assert syncs each, ~51 ms/step of the 70 ms repeat
-    cost. The batch primitive does ONE membership pass for all K disjoint
-    pairs. Equivalence requires the 2K cells to be pairwise disjoint,
-    which the sweep's parity selection guarantees.
+    The orchestration audit (2026-08-27): one ``exchange_cell_labels`` per
+    accepted swap cost 2 full-table isin + 2 int() syncs + 2 assert syncs
+    each, ~51 ms/step of the 70 ms repeat cost.
     """
 
-    def _states(self):
-        # 3 pairs across distinct (temp, walker) cells of band 1, walkers
-        # 0/1, temps 0..3; several sources per cell + bystander rows.
+    def _state(self):
+        # several sources per cell, temps 0..3 of walker 0 in band 1, + bystanders
         t = np.array([0, 0, 1, 1, 2, 2, 3, 3, 0, 1, 2])
         w = np.array([0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1])
         b = np.array([1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2])
-        return (_RealMethodSorter(t, w, b, NWALKERS),
-                _RealMethodSorter(t, w, b, NWALKERS))
+        return _RealMethodSorter(t, w, b, NWALKERS)
 
-    def test_batch_matches_sequential(self):
-        from lisatools.globalfit.moves.gbbands import BandSorter
-
-        s_seq, s_bat = self._states()
-        # pairs: (t=0,w=0,b=1)<->(t=1,w=0,b=1), (t=2,w=0,b=1)<->(t=3,w=0,b=1),
-        #        (t=0,w=1,b=2)<->(t=2,w=1,b=2)  -- disjoint cells
-        t_h = np.array([1, 3, 2])
-        t_c = np.array([0, 2, 0])
-        w_p = np.array([0, 0, 1])
-        b_p = np.array([1, 1, 2])
-        sp_h = pack_special_index(t_h, w_p, b_p, NWALKERS)
-        sp_c = pack_special_index(t_c, w_p, b_p, NWALKERS)
-
-        for k in range(3):
+    def test_a_pass_down_the_ladder_matches_pair_by_pair(self):
+        """(2,3), (1,2), (0,1), all accepted: the cell of rung 3 ends at rung 0."""
+        pairwise, at_once = self._state(), self._state()
+        cell = lambda t: pack_special_index(np.array([t]), np.array([0]), np.array([1]), NWALKERS)
+        for cold in (2, 1, 0):
             BandSorter.exchange_cell_labels(
-                s_seq, sp_h[k:k + 1], int(t_h[k]), w_p[k:k + 1],
-                sp_c[k:k + 1], int(t_c[k]), w_p[k:k + 1],
-                bands=b_p[k:k + 1])
-        BandSorter.exchange_cell_labels_batch(
-            s_bat, sp_h, t_h, w_p, sp_c, t_c, w_p, bands=b_p)
+                pairwise, cell(cold + 1), cold + 1, np.array([0]), cell(cold), cold, np.array([0]))
+        t_from, t_to = np.array([0, 1, 2, 3]), np.array([1, 2, 3, 0])
+        w, b = np.zeros(4, dtype=int), np.ones(4, dtype=int)
+        at_once.relabel_cells_batch(
+            pack_special_index(t_from, w, b, NWALKERS), pack_special_index(t_to, w, b, NWALKERS),
+            t_to, w, bands=b)
+        for name in ("special_band_inds", "temp_inds", "walker_inds", "band_inds"):
+            np.testing.assert_array_equal(getattr(at_once, name), getattr(pairwise, name))
+        self.assertEqual(at_once.temp_inds.tolist(), [1, 1, 2, 2, 3, 3, 0, 0, 0, 1, 2])
 
-        np.testing.assert_array_equal(
-            s_seq.special_band_inds, s_bat.special_band_inds)
-        np.testing.assert_array_equal(s_seq.temp_inds, s_bat.temp_inds)
-        np.testing.assert_array_equal(s_seq.walker_inds, s_bat.walker_inds)
-        np.testing.assert_array_equal(s_seq.band_inds, s_bat.band_inds)
-        # sanity: something actually moved, and bystanders did not
-        self.assertFalse(np.array_equal(
-            s_bat.temp_inds, self._states()[0].temp_inds))
-        self.assertEqual(int(s_bat.temp_inds[9]), 1)  # untouched bystander
-
-    def test_batch_empty_is_noop(self):
-        from lisatools.globalfit.moves.gbbands import BandSorter
-
-        s, ref = self._states()
-        e = np.array([], dtype=np.int64)
-        BandSorter.exchange_cell_labels_batch(
-            s, e, e, e, e, e, e, bands=None)
-        np.testing.assert_array_equal(s.temp_inds, ref.temp_inds)
-        np.testing.assert_array_equal(
-            s.special_band_inds, ref.special_band_inds)
+    def test_no_cells_is_no_operation(self):
+        s, e = self._state(), np.array([], dtype=np.int64)
+        s.relabel_cells_batch(e, e, e, e)
+        np.testing.assert_array_equal(s.special_band_inds, self._state().special_band_inds)
 
 
 class VerticalCensusDeSyncTest(unittest.TestCase):
@@ -820,14 +839,8 @@ class VerticalCensusDeSyncTest(unittest.TestCase):
 
     def _swept_census(self):
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
-        cn = fx.mv._vertical_census_new(NTEMPS)
-        n_acc = fx.mv._vertical_swap_sweep(
-            fx.sorter, fx.band_temps, fx.t, fx.w, fx.b,
-            fx.slots, fx.beta, fx.ll_ref, fx.ll_change,
-            fx.prop, fx.acc, fx.cell_ll, 0, census=cn,
-            cell_ll_base=fx.base,
-        )
-        return fx, cn, n_acc
+        cn = fx.census = fx.mv._vertical_census_new(NTEMPS)
+        return fx, cn, fx.sweep()
 
     def test_host_rung_arrays_untouched_per_sweep(self):
         _, cn, _ = self._swept_census()
@@ -863,7 +876,7 @@ class VerticalLWithTest(unittest.TestCase):
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         fx.base = None
         with self.assertRaises(ValueError):
-            fx.sweep(parity=0)
+            fx.sweep()
 
     def test_equal_deltas_do_not_mean_equal_cells(self):
         """Cold cell {A, B} (picked A) vs hot cell {A'} (picked A').
@@ -878,7 +891,7 @@ class VerticalLWithTest(unittest.TestCase):
         ll = [800.0, 800.0, -10.0, -1e6]         # rows: t0 (cold), t1 (hot), ...
         base = [0.0, -450.0, 0.0, 0.0]
         fx = _SweepFixture(ll=ll, base=base)
-        n = fx.sweep(parity=0)                  # pair (t1, t0)
+        n = fx.sweep()
         self.assertEqual(n, 0)
         np.testing.assert_array_equal(fx.t, np.arange(NTEMPS))
 
@@ -887,7 +900,7 @@ class VerticalLWithTest(unittest.TestCase):
         ll = [800.0, 800.0, -10.0, -1e6]
         base = [-450.0, 0.0, 0.0, 0.0]          # cold residual still has B
         fx = _SweepFixture(ll=ll, base=base)
-        n = fx.sweep(parity=0)
+        n = fx.sweep()
         self.assertEqual(n, 1)
         self.assertEqual(fx.t[1], 0)
         self.assertEqual(fx.t[0], 1)
@@ -898,7 +911,7 @@ class VerticalLWithTest(unittest.TestCase):
         base = [-450.0, 0.0, 0.0, 0.0]
         fx = _SweepFixture(ll=ll, base=base)
         ll_before, base_before = fx.ll_ref.copy(), fx.base.copy()
-        self.assertEqual(fx.sweep(parity=0), 1)
+        self.assertEqual(fx.sweep(), 1)
         np.testing.assert_array_equal(fx.ll_ref, ll_before)
         np.testing.assert_array_equal(fx.base, base_before)
 
@@ -908,7 +921,7 @@ class VerticalLWithTest(unittest.TestCase):
         ll = [-100.0, -10.0, -100.0, -100.0]
         fx_a = _SweepFixture(ll=ll, base=[-5.0, -5.0, -5.0, -5.0], seed=3)
         fx_b = _SweepFixture(ll=ll, base=None, seed=3)
-        self.assertEqual(fx_a.sweep(parity=0), fx_b.sweep(parity=0))
+        self.assertEqual(fx_a.sweep(), fx_b.sweep())
         np.testing.assert_array_equal(fx_a.t, fx_b.t)
 
 
@@ -1006,6 +1019,26 @@ class ColumnStagingTest(unittest.TestCase):
             self.assertEqual(
                 _resolve_temper_cell_order("gb", None, default="band"),
                 "count")
+
+    def test_the_order_count_warns_once_and_only_with_vertical_swaps(self):
+        from lisatools.globalfit.moves import gbspecialstretch
+
+        def lines(**settings):
+            mv = _make_move()
+            for name, value in settings.items():
+                setattr(mv, name, value)
+            with mock.patch.object(gbspecialstretch, "_SPLIT_COLUMNS_REPORTED", set()), \
+                    mock.patch.object(gbspecialstretch.logger, "warning") as warning:
+                gbspecialstretch._resolve_temper_cell_order("gb", None, default="count")
+                for _ in range(3):
+                    mv._warn_if_columns_are_split()
+            return warning.call_count
+
+        # without the swaps "count" is the default of the move: nothing is wrong
+        self.assertEqual(lines(temper_vertical=False, temper_cell_order="count"), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="band"), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="count", ntemps=1), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="count"), 1)
 
 
 class SchedulerRelabelTest(unittest.TestCase):
@@ -1231,7 +1264,7 @@ class LadderAdaptHostCountsTest(unittest.TestCase):
 
     def _fake_move(self):
         return SimpleNamespace(
-            time=5,
+            _ladder_clock=5,
             temperature_control=SimpleNamespace(
                 adaptation_lag=1e4, adaptation_time=100),
             xp=np,
@@ -1338,47 +1371,16 @@ class AccumulateHostCountsTest(unittest.TestCase):
             np.asarray(holder.band_info["band_num_proposed_rj"]), 1.0)
 
 
-class AllRungPairsTest(unittest.TestCase):
-    """Vertical pairs over EVERY rung, not just the picked rows.
+class AllRungTablesTest(unittest.TestCase):
+    """The table of a block's cells: every rung, not just the picked rows.
 
     User ruling 2026-09-25: "swapping across all rungs at each 25 repeat
     batch regardless of how many sources are in each sub-band and
-    regardless if a source/band is picked or not". ``_vertical_pairs``
-    keys on the block's picked rows, so an unpicked or empty rung can
-    never be a partner; ``_vert_all_rung_pairs`` enumerates the ladder.
+    regardless if a source/band is picked or not".
 
     Design + audit: docs/superpowers/specs/
     2026-09-25-vertical-swap-all-rungs-design.md
     """
-
-    NT = 8
-
-    def _tables(self, occ_rows, carrier_rows):
-        occ = np.asarray(occ_rows, dtype=bool)
-        car = np.asarray(carrier_rows, dtype=np.int64)
-        return car, occ
-
-    def _pairs(self, occ_rows, carrier_rows, parity):
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_pairs)
-        car, occ = self._tables(occ_rows, carrier_rows)
-        ci, tc, th = _vert_all_rung_pairs(car, occ, parity, self.NT, np)
-        return list(zip(ci.tolist(), tc.tolist(), th.tolist()))
-
-    def test_occupied_against_EMPTY_is_kept(self):
-        """The whole point: a lone source can now swap with the empty
-        rung above it, which is the eviction route that does not exist
-        today."""
-        occ = [[True] + [False] * 7]
-        car = [[0] + [-1] * 7]
-        self.assertIn((0, 0, 1), self._pairs(occ, car, 0))
-
-    def test_empty_against_empty_is_DROPPED(self):
-        occ = [[True] + [False] * 7]
-        car = [[0] + [-1] * 7]
-        got = self._pairs(occ, car, 0)
-        self.assertEqual(got, [(0, 0, 1)],
-                         "only the occupied-vs-empty pair may survive")
 
     def test_why_dropping_empty_pairs_is_load_bearing(self):
         """THE CONTROL for hazard 2. Two empty rungs have identical L, so
@@ -1386,8 +1388,8 @@ class AllRungPairsTest(unittest.TestCase):
         ``paccept >= log(u)`` with log(u) <= 0, i.e. ALWAYS TRUE. Left in,
         every such pair is counted proposed AND accepted into the arrays
         _adapt_band_temps consumes, so a sparse column at ntemps=24 would
-        contribute ~20 always-accept pairs against 1-3 real ones and
-        collapse the band's ladder."""
+        contribute ~20 always-accept pairs against 1-3 real ones, and the
+        band's ladder would hardly adapt any more."""
         L_empty_a = L_empty_b = -1234.5
         b_cold, b_hot = 1.0, 0.5
         paccept = (b_cold - b_hot) * (L_empty_a - L_empty_b)
@@ -1396,33 +1398,6 @@ class AllRungPairsTest(unittest.TestCase):
         u = rng.random(4096)
         self.assertTrue(np.all(paccept >= np.log(u)),
                         "an empty-vs-empty pair is unconditionally accepted")
-
-    def test_pairs_are_disjoint(self):
-        """``exchange_cell_labels_batch`` requires each cell in at most
-        one pair; a duplicate silently half-applies the relabel because
-        GB_INDEX_ASSERTS is off in production."""
-        rng = np.random.default_rng(3)
-        occ = rng.random((5, self.NT)) < 0.5
-        car = np.full((5, self.NT), -1, dtype=np.int64)
-        for parity in (0, 1):
-            seen = set()
-            for ci, tc, th in self._pairs(occ, car, parity):
-                for t in (tc, th):
-                    self.assertNotIn((ci, t), seen, "rung in two pairs")
-                    seen.add((ci, t))
-
-    def test_two_parities_cover_every_adjacent_rung(self):
-        occ = [[True] * self.NT]
-        car = [[-1] * self.NT]
-        got = set(self._pairs(occ, car, 0)) | set(self._pairs(occ, car, 1))
-        self.assertEqual(
-            got, {(0, t, t + 1) for t in range(self.NT - 1)})
-
-    def test_a_fully_empty_column_yields_nothing(self):
-        occ = [[False] * self.NT]
-        car = [[-1] * self.NT]
-        self.assertEqual(self._pairs(occ, car, 0), [])
-        self.assertEqual(self._pairs(occ, car, 1), [])
 
     def test_tables_see_UNPICKED_alive_sources(self):
         """``occupied`` must come from the sorter, not from the block:
@@ -1439,12 +1414,7 @@ class AllRungPairsTest(unittest.TestCase):
         def alive_counts(spec):
             return np.vectorize(lambda s: live.get(int(s), 0))(spec)
 
-        # 4-tuple since 2026-09-26: n_alive came out alongside
-        # occupied so _vert_all_rung_cached can tell a SOLE-occupant
-        # picked cell (whose post-removal slab is the bare slab, and
-        # therefore the column's free empty-rung total) from a
-        # multi-leaf one (whose is not).
-        cols, carrier, occupied, n_alive = _vert_all_rung_tables(
+        cols, carrier, occupied = _vert_all_rung_tables(
             t_i, w_i, b_i, NT, NW, NB, alive_counts, np)
         self.assertEqual(cols.tolist(), [1 * NB + 3])
         self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])
@@ -1458,12 +1428,7 @@ class AllRungPairsTest(unittest.TestCase):
             _vert_all_rung_tables)
         NT, NW, NB = 4, 2, 5
         t_i = np.array([0]); w_i = np.array([0]); b_i = np.array([1])
-        # 4-tuple since 2026-09-26: n_alive came out alongside
-        # occupied so _vert_all_rung_cached can tell a SOLE-occupant
-        # picked cell (whose post-removal slab is the bare slab, and
-        # therefore the column's free empty-rung total) from a
-        # multi-leaf one (whose is not).
-        cols, carrier, occupied, n_alive = _vert_all_rung_tables(
+        cols, carrier, occupied = _vert_all_rung_tables(
             t_i, w_i, b_i, NT, NW, NB,
             lambda spec: np.ones_like(np.asarray(spec)), np)
         self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])

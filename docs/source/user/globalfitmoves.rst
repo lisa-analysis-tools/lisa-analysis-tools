@@ -36,6 +36,19 @@ without a move. The page :doc:`../howto/three_ways_in` shows how to use them.
     :members:
     :show-inheritance:
 
+Blocks of other packages
+++++++++++++++++++++++++
+
+A block has a sampler of its own and knows one state. ``fit.add_block`` gives each walker one of its own.
+The page :doc:`../howto/use_an_enchilada_block` shows how.
+
+.. automodule:: lisatools.globalfit.moves.externalblock
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.blocks
+    :members:
+
 Add / remove — the single-source PE choreography
 ++++++++++++++++++++++++++++++++++++++++++++++++++++
 
@@ -82,25 +95,104 @@ The per-leaf eigen tables of the add/remove and noise PE moves, and their sideca
 Galactic binaries
 +++++++++++++++++++++++
 
-The GB reversible-jump machinery: the special stretch move family (in-model, RJ prior /
-warm-start, F-statistic, refit), the band buffers and scheduler, and the in-model proposal
-factor cache.
+.. automodule:: lisatools.globalfit.moves.gb
 
-.. automodule:: lisatools.globalfit.moves.gbspecialstretch
+.. automodule:: lisatools.globalfit.moves.gb.move
     :members:
     :show-inheritance:
-    :ignore-module-all:
-    :exclude-members: fstat_fit_plan, fstat_plan_is_collective, cap_diag_birth_violations, gb_fiber_tangent, gb_lnfdot_gradient, gb_shear_ridge_axis, gb_ridge_axis, eigen_axis_set, apply_shutoff_floor, observe, find_friends, fstat_fit_walkers, get_param_limits
 
-.. automodule:: lisatools.globalfit.moves.gbbands
+.. automodule:: lisatools.globalfit.moves.gb.propose
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.passes
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.fstat_move
+    :members:
+    :show-inheritance:
+    :exclude-members: fstat_fit_walkers
+
+.. automodule:: lisatools.globalfit.moves.gb.births
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.fstat_births
+    :members:
+    :show-inheritance:
+    :exclude-members: fstat_fit_plan, fstat_plan_is_collective
+
+.. automodule:: lisatools.globalfit.moves.gb.in_model
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.steps
+    :members:
+    :show-inheritance:
+    :exclude-members: gb_fiber_tangent, gb_lnfdot_gradient, gb_shear_ridge_axis, gb_ridge_axis, eigen_axis_set, find_friends
+
+.. automodule:: lisatools.globalfit.moves.gb.chol_cache
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.tempering
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.search_control
+    :members:
+    :show-inheritance:
+    :exclude-members: apply_shutoff_floor, observe
+
+.. automodule:: lisatools.globalfit.moves.gb.bands
     :members:
     :show-inheritance:
     :ignore-module-all:
     :exclude-members: get_swap_ll, get_ll_grad, hessian, get_add_ll_exact, get_removal_ll, remove_sources_from_template_buffer, adjust_sources_in_band_buffer, unique_N, build_friend_index, build_friend_table, index_friends, draw_friends
 
-.. automodule:: lisatools.globalfit.moves.gb_chol_cache
+.. automodule:: lisatools.globalfit.moves.gb.workspace
     :members:
     :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.ranks
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.common
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.timing
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.diagnostics
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.optional
+
+.. automodule:: lisatools.globalfit.moves.gb.optional.caps
+    :members:
+    :show-inheritance:
+    :exclude-members: cap_diag_birth_violations
+
+.. automodule:: lisatools.globalfit.moves.gb.optional.replace
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.optional.search_moves
+    :members:
+    :show-inheritance:
+    :exclude-members: get_param_limits
+
+.. automodule:: lisatools.globalfit.moves.gbspecialstretch
+
+Helpers for every move
++++++++++++++++++++++++
+
+.. automodule:: lisatools.globalfit.moves.common
 
 Noise / PSD
 +++++++++++++++++++++++

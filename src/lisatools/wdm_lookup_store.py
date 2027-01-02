@@ -4,8 +4,11 @@ A table depends only on the wavelet grid's ``Nf`` and sample step ``dt`` (the la
 duration ``Nf*dt``) and on the build recipe; it is built once and reused across runs and
 restarts:
 
+* :func:`find_or_build_lookup_table` -- what a global fit uses: the table in the folder of the
+  run if there is one, else the table that all runs of the user share
+  (:func:`shared_table_dir`), built there first when it is missing.
 * :func:`lookup_table_path` -- an explicit path wins; otherwise the recipe's canonical file
-  name inside a directory (the run's folder in the global fit).
+  name inside a directory.
 * :func:`ensure_lookup_table` -- returns that path, building and saving the table there
   first when it does not exist. A found table is checked against the requested grid. The
   build writes a temporary file and renames it into place, so a reader never sees a partial
@@ -38,17 +41,23 @@ Example:
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import socket
+import threading
 import time
 from typing import Optional
+from lisatools.utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "EMRI_TABLE_RECIPE",
     "lookup_table_name",
+    "shared_table_dir",
+    "find_or_build_lookup_table",
     "lookup_table_path",
     "build_lookup_table",
     "ensure_lookup_table",
@@ -75,6 +84,10 @@ EMRI_TABLE_RECIPE = dict(
 
 #: seconds a caller waits for another process's build before giving up
 WAIT_TIMEOUT = 6 * 3600.0
+
+#: Raise it when the build changes the numbers in a table: shared tables made before are then left
+#: alone, and new ones are built beside them.
+TABLE_VERSION = 1
 
 
 def _tag(x) -> str:
@@ -127,18 +140,70 @@ def resolve_gb_lookup_table(table: Optional[str] = None,
 
     Args:
         table: Explicit table path (returned as an absolute path, not checked).
-        table_dir: Directory for the canonical table.
+        table_dir: Directory for the canonical table. Default ``LISATOOLS_LOOKUP_TABLE_DIR``, or
+            ``~/.cache/gb_lookup_tables`` when that is not set.
 
     Returns:
         str: Absolute path of the table.
     """
     if table:
         return os.path.abspath(os.path.expanduser(str(table)))
-    d = table_dir or os.path.expanduser("~/.cache/gb_lookup_tables")
+    d = (table_dir or read_env("LISATOOLS_LOOKUP_TABLE_DIR") or os.path.expanduser("~/.cache/gb_lookup_tables"))
     nf, dt = GB_TABLE_GRID
     path = lookup_table_path(None, d, nf, dt, recipe=GB_TABLE_RECIPE)
     ensure_lookup_table(path, Nf=nf, dt=dt, recipe=GB_TABLE_RECIPE)
     return path
+
+
+def shared_table_dir() -> str:
+    """The folder of the tables that all runs of the user share.
+
+    ``LISATOOLS_LOOKUP_TABLE_DIR``, or ``~/.cache/lisatools/lookup_tables``.
+    """
+    return os.path.expanduser(read_env("LISATOOLS_LOOKUP_TABLE_DIR", "") or "~/.cache/lisatools/lookup_tables")
+
+
+def find_or_build_lookup_table(run_dir: Optional[str], *, Nf: int, dt: float,
+                               force_backend: str = "cpu",
+                               recipe: Optional[dict] = None) -> tuple:
+    """The table for a run on the ``(Nf, dt)`` grid: ``(path, status)``.
+
+    A table in the folder of the run wins, also one that another process is building there, so a
+    stored run goes on with its own. Otherwise the shared table is used, and built first when it is
+    missing. If the shared folder cannot be written, the table is built in the folder of the run.
+
+    The name of a shared table ends in a digest of everything that its content depends on.
+
+    Args:
+        run_dir: Folder of the run, or ``None``.
+        Nf: WDM frequency layers.
+        dt: Time-domain sample step (s).
+        force_backend: Backend of a build. Default ``"cpu"``.
+        recipe: Overrides merged over :data:`EMRI_TABLE_RECIPE`.
+
+    Returns:
+        tuple[str, str]: The absolute path, and ``"found"``, ``"built"`` or ``"waited"``.
+    """
+    options = dict(Nf=Nf, dt=dt, force_backend=force_backend, recipe=recipe, poll=1.0)
+    own = lookup_table_path(None, run_dir, Nf, dt, recipe) if run_dir else None
+    if own and (os.path.exists(own) or os.path.exists(own + ".lock")):
+        return own, ensure_lookup_table(own, **options)
+    r = dict(EMRI_TABLE_RECIPE, **(recipe or {}))
+    content = [TABLE_VERSION, int(Nf), float(dt)] + [
+        r[key] for key in ("build_kind", "m_ref", "eps_freq", "num_layers_diff", "eps_fdot",
+                           "fdot_max_factor", "time_layers", "nchannels")]
+    digest = hashlib.sha256(json.dumps(content).encode()).hexdigest()[:8]
+    name = lookup_table_name(Nf, dt, recipe).replace(".h5", f"_{digest}.h5")
+    shared = os.path.abspath(os.path.join(shared_table_dir(), name))
+    try:
+        return shared, ensure_lookup_table(shared, **options)
+    except OSError as error:
+        if not own:
+            raise
+        logger.warning("The shared lookup table %s cannot be used (%s). The folder of the run gets "
+                       "its own. LISATOOLS_LOOKUP_TABLE_DIR names another folder for shared ones.",
+                       shared, error)
+        return own, ensure_lookup_table(own, **options)
 
 
 def lookup_table_path(table: Optional[str], table_dir: Optional[str], Nf: int, dt: float,
@@ -196,7 +261,7 @@ def build_lookup_table(path: str, *, Nf: int, dt: float, force_backend: str = "c
         r["eps_freq"], settings, m_ref=r["m_ref"], num_layers_diff=r["num_layers_diff"])
     fdot_vals = WDMLookupTable.apply_eps_fdot(r["eps_fdot"], settings,
                                               fdot_max_factor=r["fdot_max_factor"])
-    tmp = f"{path}.building.{socket.gethostname()}.{os.getpid()}"
+    tmp = f"{path}.building.{socket.gethostname()}.{os.getpid()}.{threading.get_ident()}"
     if os.path.exists(tmp):
         os.remove(tmp)
     try:
@@ -229,6 +294,20 @@ def _check_grid(path: str, Nf: int, dt: float) -> None:
         )
 
 
+def _owner_is_gone(lock: str) -> bool:
+    """Whether the lock names a process of this computer that no longer runs."""
+    try:
+        host, pid = open(lock).read().split()
+        if host != socket.gethostname():
+            return False
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError):         # it is gone, or empty, or of another user
+        return False
+    return False
+
+
 def ensure_lookup_table(path: str, *, Nf: int, dt: float, force_backend: str = "cpu",
                         recipe: Optional[dict] = None, wait_timeout: float = WAIT_TIMEOUT,
                         poll: float = 10.0) -> str:
@@ -236,8 +315,8 @@ def ensure_lookup_table(path: str, *, Nf: int, dt: float, force_backend: str = "
 
     Missing: build it there (creating the directory) under ``<path>.lock``; a caller that
     finds the lock held waits for the table to appear (another rank or the launcher is
-    building it). A lock whose builder died without a table is taken over once it has not
-    been touched for ``wait_timeout`` seconds. A found table on another grid raises
+    building it). A lock whose builder died without a table is taken over: at once when it ran on
+    this computer, else when the lock is ``wait_timeout`` seconds old. A found table on another grid raises
     ``ValueError`` (never rebuilt over).
 
     Args:
@@ -275,8 +354,9 @@ def ensure_lookup_table(path: str, *, Nf: int, dt: float, force_backend: str = "
                 age = time.time() - os.path.getmtime(lock)
             except FileNotFoundError:
                 continue                                  # the builder just finished or failed
-            if age > wait_timeout:
-                logger.warning("lookup table lock %s untouched for %.0f s: taking it over.", lock, age)
+            if age > wait_timeout or _owner_is_gone(lock):
+                logger.warning("The builder of the lookup table %s stopped %.0f s after it began: "
+                               "building it here.", path, age)
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(lock)
                 continue
@@ -294,7 +374,7 @@ def ensure_lookup_table(path: str, *, Nf: int, dt: float, force_backend: str = "
                 _check_grid(path, Nf, dt)
                 return "waited"
             t0 = time.monotonic()
-            logger.info("lookup table %s not found: building it (Nf=%d, dt=%g, %s).",
+            logger.info("lookup table %s not found: building it (Nf=%d, dt=%g, %s), some seconds.",
                         path, int(Nf), float(dt), force_backend)
             build_lookup_table(path, Nf=Nf, dt=dt, force_backend=force_backend, recipe=recipe)
             logger.info("lookup table %s built in %.0f s.", path, time.monotonic() - t0)

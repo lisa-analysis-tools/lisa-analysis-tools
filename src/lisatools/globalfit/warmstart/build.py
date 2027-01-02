@@ -55,6 +55,7 @@ import logging
 import os
 import time
 import typing
+from lisatools.utils.env_register import read_env
 
 __all__ = ["ensure_warm_start_components"]
 
@@ -84,9 +85,9 @@ def _manual_recipe(path: str, store: str, last_k: typing.Optional[int] = None,
         str: Three newline-separated ``python -m`` commands.
     """
     if last_k is None:
-        last_k = int(os.environ.get("GB_WARM_START_LAST_K", "10"))
+        last_k = int(read_env("GB_WARM_START_LAST_K"))
     if tobs is None:
-        tobs = float(os.environ.get("GB_WARM_START_SOURCE_TOBS", "7776000.0"))
+        tobs = float(read_env("GB_WARM_START_SOURCE_TOBS"))
     stem = os.path.splitext(os.path.basename(path))[0]
     fit = os.path.join(os.path.dirname(path) or ".", stem + "_fit.npz")
     ref = os.path.splitext(fit)[0] + "_referee.npz"
@@ -270,8 +271,7 @@ def ensure_warm_start_components(
                 last_k=300, tobs=15552000.0)
     """
     log = log or logger
-    store = (store or os.environ.get("GB_WARM_START_SOURCE_STORE", "")
-             or "").strip()
+    store = (store or read_env("GB_WARM_START_SOURCE_STORE") or "").strip()
     if os.path.exists(path):
         _check_warm_start_provenance(path, store, log)
         return path
@@ -292,13 +292,11 @@ def ensure_warm_start_components(
         )
 
     last_k = int(last_k if last_k is not None
-                 else os.environ.get("GB_WARM_START_LAST_K", "10"))
+                 else read_env("GB_WARM_START_LAST_K"))
     tobs = float(tobs if tobs is not None
-                 else os.environ.get("GB_WARM_START_SOURCE_TOBS",
-                                     "7776000.0"))
+                 else read_env("GB_WARM_START_SOURCE_TOBS"))
     timeout = float(timeout if timeout is not None
-                    else os.environ.get("GB_WARM_START_BUILD_TIMEOUT",
-                                        "7200"))
+                    else read_env("GB_WARM_START_BUILD_TIMEOUT"))
     runner = runner or _default_runner
 
     workdir = os.path.dirname(path) or "."

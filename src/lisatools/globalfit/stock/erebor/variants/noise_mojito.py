@@ -76,7 +76,8 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
             set too. Env ``NF``. Default ``1440``.
         nt: WDM time layers. Env ``NT``. Default ``2160`` (90 d; 6 months is
             ``4320``).
-        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``1e-4``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2.5e-4``: the fit
+            starts at 0.28 mHz, two wavelet layers above zero.
         max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``2.5e-2``.
         window_tukey_alpha: Default ``0.0``.
         edge_crop_wavelets: Env ``EDGE_CROP_WAVELETS``. Default ``20``.
@@ -102,18 +103,16 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # twin. Env-wired for the same reason MIN_FREQ/MAX_FREQ above are: a
     # noise-only run must be able to match a production GB run's grid
     # exactly. 6 months = NT 4320 (1440 * 4320 * 2.5 = 1.5552e7 s).
-    nf: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("NF", 1440, int))
-    nt: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("NT", 2160, int))
+    nf: typing.Optional[int] = dataclasses.field(default_factory=env_default("NF"))
+    nt: typing.Optional[int] = dataclasses.field(default_factory=env_default("NT"))
 
     # Full analysis band, not the smoke-friendly 0.3-8 mHz of the synthetic fits.
     # Env-backed (2026-09-04) so a run can pin the SAME band a production GB run
-    # uses -- MIN_FREQ/MAX_FREQ, mirroring gb_no_fg. Default 1e-4 unchanged.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float))
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float))
+    # uses -- MIN_FREQ/MAX_FREQ, mirroring gb_no_fg. The default is that of all_sources.
+    # With 1e-4 the band had the layer next to zero frequency, where the noise model has
+    # no value and the likelihood leaves it out.
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2.5e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
 
     # Real data: rectangular window + a wavelet-edge crop, matching the tested
     # mojito settings in ``all_sources`` (the synthetic noise fits crop nothing
@@ -123,7 +122,7 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # full_year_combined/all_sources -- a noise-only run must be able to
     # match a GB run's domain crop.
     edge_crop_wavelets: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("EDGE_CROP_WAVELETS", 20, int)
+        default_factory=env_default("EDGE_CROP_WAVELETS", 20)
     )
 
     # Load ONLY the instrument-noise stream (data/INSTRUMENT/L1). Adding "GB"
@@ -131,23 +130,17 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
     # that needs a galfor branch back on the fit to absorb it.
     source_types: typing.Tuple[str, ...] = ("NOISE",)
 
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_PROCESSOR", "mojito", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_PROCESSOR"))
 
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise_mojito/")
     )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "noise_mojito")
-    )
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "noise_mojito"))
 
     # Stash mojito's own noise estimate (f.noise_estimates.xyz) + the raw noise
     # timeseries on the processor for cross-checking the posterior. Costs a copy
     # of the data, so it is off by default.
-    keep_noise_estimates: bool = dataclasses.field(
-        default_factory=env_default("KEEP_NOISE_ESTIMATES", False, bool)
-    )
+    keep_noise_estimates: bool = dataclasses.field(default_factory=env_default("KEEP_NOISE_ESTIMATES"))
 
 
 class MojitoNoiseGlobalFit(_NoiseFitBase):
@@ -293,9 +286,7 @@ class MojitoNoiseGalForGeneralSettings(MojitoNoiseGeneralSettings):
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_noise_galfor_mojito/")
     )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "noise_galfor_mojito")
-    )
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "noise_galfor_mojito"))
 
 
 class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):
@@ -321,7 +312,7 @@ class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):
       no "true" ``(amp, fk, alpha, f_1, f_2)`` for a real GB residual, so a
       galfor parameter offset here is a statement about model adequacy, not
       about recovery. Watch whether ``alpha`` rails at its cap
-      (``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
+      (20, or ``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
       the confusion's shape.
 
     Usage::

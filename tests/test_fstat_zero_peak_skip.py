@@ -252,6 +252,23 @@ class ZeroPeakRefitTest(_IsolatedFstatState):
         # one tick per iteration, exactly as under an installed grid
         self.assertEqual(GBSpecialBase._branch_iteration_counts["gb"], 3)
 
+    def test_a_move_that_fits_once_tries_again_after_an_empty_epoch(self):
+        """The estimation fits its grid once, in a ready-made fit with the noise of the first
+        iteration. That may hide every binary; until January 2027 none was looked for again."""
+        m = self._zero_installed(every=0)
+        wait = m._FSTAT_EMPTY_REFIT_EVERY
+        for it in range(wait - 1):
+            m.gf_iteration = it
+            self.assertEqual(m._fstat_fit_decision(), ("skip", 2), f"iteration {it}")
+        m.gf_iteration = wait - 1
+        self.assertEqual(m._fstat_fit_decision(), ("fit", 3))
+        # a grid with peaks is the last one, as before
+        with mock.patch(BUILD, return_value=_Container("e2")):
+            m._install(2)
+        for it in range(wait, 5 * wait):
+            m.gf_iteration = it
+            self.assertEqual(m._fstat_fit_decision(), ("skip", 2), f"iteration {it}")
+
     def test_a_due_refit_that_finds_peaks_clears_the_skip_in_the_same_setup(self):
         m = self._zero_installed(every=1)
         fits = []

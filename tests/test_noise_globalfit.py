@@ -123,7 +123,7 @@ class PSDLogSamplingTest(unittest.TestCase):
         )
 
     def test_linear_default_unchanged(self):
-        """Without the knob the branches stay linear and transform-free."""
+        """Without log sampling the branches stay linear and transform-free."""
         from lisatools.globalfit.stock.erebor.noise import (
             GalForSettings,
             prepare_galfor_branch,
@@ -134,7 +134,9 @@ class PSDLogSamplingTest(unittest.TestCase):
         psd = prepare_psd_branch(NoisePSDSettings(), [15e-12, 3e-15])
         self.assertIsNone(psd.transform)
         np.testing.assert_allclose(psd.injection, [15e-12, 3e-15], rtol=1e-14)
-        self.assertIsNone(prepare_galfor_branch(GalForSettings()).transform)
+        self.assertIsNone(prepare_galfor_branch(GalForSettings(log_sampling=False)).transform)
+        # the default of the foreground is the log basis
+        self.assertIsNotNone(prepare_galfor_branch(GalForSettings()).transform)
 
 
 class GalForLogSamplingTest(unittest.TestCase):

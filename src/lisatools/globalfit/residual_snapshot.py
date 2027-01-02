@@ -68,6 +68,7 @@ import os
 import time
 
 import numpy as np
+from lisatools.utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ SNAPSHOT_EVERY_ENV = "GF_RESIDUAL_SNAPSHOT_EVERY"
 #: Default cadence: every 3rd iteration (~15 min on the 6mo run; one ~1 s
 #: fan-out + a file of (2 + nwalkers) float32 grids, ~80 MB on the 9mo run
 #: with 4 walkers, overwritten in place).
-SNAPSHOT_EVERY_DEFAULT = 3
+SNAPSHOT_EVERY_DEFAULT = default_of(SNAPSHOT_EVERY_ENV)
 #: Fan-out builtin: a walker block's lead returns its block's residuals,
 #: ``(rows, 3, Nf_active, Nt_active)`` in the plotting dtype.
 RESIDUAL_SNAPSHOT_OP = "residual_snapshot"
@@ -96,11 +97,10 @@ def snapshot_every() -> int:
         last case logs a warning).
     """
     try:
-        return max(0, int(os.environ.get(SNAPSHOT_EVERY_ENV,
-                                         str(SNAPSHOT_EVERY_DEFAULT)) or 0))
+        return max(0, int(read_env(SNAPSHOT_EVERY_ENV) or 0))
     except ValueError:
         logger.warning("%s=%r is not an integer; residual snapshots are off.",
-                       SNAPSHOT_EVERY_ENV, os.environ.get(SNAPSHOT_EVERY_ENV))
+                       SNAPSHOT_EVERY_ENV, read_env(SNAPSHOT_EVERY_ENV, None))
         return 0
 
 

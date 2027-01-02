@@ -13,8 +13,7 @@ repaid the full first-visit build for every leaf of every branch.
 
 This module writes the derived tables (plus the per-leaf visit counter
 that drives the refresh cadence) to ONE pickle sidecar next to the run's
-store, ``<store minus .h5>_eigen_tables.pkl``, in the spirit of the
-mid-iteration checkpoint that sits in the same directory. Writes are
+store, ``<store minus .h5>_eigen_tables.pkl``. Writes are
 atomic (tmp + :func:`os.replace`) and a resume adopts an entry only when
 the guards that would make the table the WRONG SHAPE or the wrong physics
 agree (:func:`_guards_ok`): the array shapes, ``ndim``, scope, the proposal
@@ -51,6 +50,7 @@ import time
 import numpy as np
 
 from .eigen_refresh import logger
+from ...utils.env_register import read_env
 
 __all__ = [
     "SIDECAR_SUFFIX",
@@ -99,17 +99,14 @@ def persist_enabled():
         bool: ``False`` for ``0`` / ``false`` / ``no`` / ``off``
         (case-insensitive), else ``True`` (unset in the launchers: on).
     """
-    val = os.environ.get("EIGEN_TABLES_PERSIST", "1")
+    val = read_env("EIGEN_TABLES_PERSIST")
     return str(val).strip().lower() not in ("0", "false", "no", "off")
 
 
 def sidecar_path(store_path):
     """``<store minus .h5>_eigen_tables.pkl``, or ``None`` w/o a store.
 
-    Derived exactly like
-    :func:`lisatools.globalfit.midit_checkpoint.checkpoint_path` (same
-    ``splitext`` of the same ``general_info.main_file_path``), so the
-    eigen sidecar lands beside the midit pkl and the store's own backup.
+    The sidecar lands beside the store and its running backup.
 
     Args:
         store_path (str or None): The run's HDF store path.

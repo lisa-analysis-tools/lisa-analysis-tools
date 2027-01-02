@@ -109,6 +109,7 @@ import typing
 import warnings
 
 import numpy as np
+from lisatools.utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -177,15 +178,15 @@ UNION_PER_FIND = 800
 # ---------------------------------------------------------------------------
 # knobs
 # ---------------------------------------------------------------------------
-def _env(name, default, cast):
-    """Env ``name`` cast by ``cast``; unset or empty -> ``default``.
+def _env(name, cast):
+    """Env ``name`` cast by ``cast``; unset or empty -> its default.
 
     For ``cast=bool`` the values ``0`` / ``false`` / ``False`` / ``no`` /
     ``off`` are False and anything else True.
     """
-    raw = os.environ.get(name, "").strip()
+    raw = read_env(name, "").strip()
     if not raw:
-        return default
+        return default_of(name)
     if cast is bool:
         return raw not in ("0", "false", "False", "no", "off", "")
     return cast(raw)
@@ -241,25 +242,25 @@ class ParaSearchConfig:
         (4, 2)
     """
 
-    every_pe: int = 100
-    ntemps: int = 8
-    nwalkers: int = 16
-    snr_min: float = 5.0
-    det_frac: float = 0.7
-    converge_tol: float = 0.5
-    converge_window: int = 50
-    min_steps: int = 100
-    max_steps: int = 600
-    stage2_steps: int = 100
-    split_bins: float = 4.0
-    cluster_rungs: int = 2
-    scorer: str = "auto"
-    group_bands: int = 0
-    init: str = "comb"
-    init_nsky_min: int = 8
-    init_nsky_max: int = 64
-    stage2_ntemps: int = 4
-    max_finds: int = 512
+    every_pe: int = default_of("GB_PARA_SEARCH_EVERY_PE")
+    ntemps: int = default_of("GB_PARA_SEARCH_NTEMPS")
+    nwalkers: int = default_of("GB_PARA_SEARCH_NWALKERS")
+    snr_min: float = default_of("GB_PARA_SEARCH_SNR_MIN")
+    det_frac: float = default_of("GB_PARA_SEARCH_DET_FRAC")
+    converge_tol: float = default_of("GB_PARA_SEARCH_CONVERGE_TOL")
+    converge_window: int = default_of("GB_PARA_SEARCH_CONVERGE_WINDOW")
+    min_steps: int = default_of("GB_PARA_SEARCH_MIN_STEPS")
+    max_steps: int = default_of("GB_PARA_SEARCH_MAX_STEPS")
+    stage2_steps: int = default_of("GB_PARA_SEARCH_STAGE2_STEPS")
+    split_bins: float = default_of("GB_PARA_SEARCH_SPLIT_BINS")
+    cluster_rungs: int = default_of("GB_PARA_SEARCH_CLUSTER_RUNGS")
+    scorer: str = default_of("GB_PARA_SEARCH_SCORER")
+    group_bands: int = default_of("GB_PARA_SEARCH_GROUP_BANDS")
+    init: str = default_of("GB_PARA_SEARCH_INIT")
+    init_nsky_min: int = default_of("GB_PARA_SEARCH_INIT_NSKY_MIN")
+    init_nsky_max: int = default_of("GB_PARA_SEARCH_INIT_NSKY_MAX")
+    stage2_ntemps: int = default_of("GB_PARA_SEARCH_STAGE2_NTEMPS")
+    max_finds: int = default_of("GB_PARA_SEARCH_MAX_FINDS")
     seed: typing.Optional[int] = None
 
     #: (field, env name, cast) -- env knob = the capitalised attribute name
@@ -336,8 +337,7 @@ class ParaSearchConfig:
         """Defaults <- ``GB_PARA_SEARCH_*`` env <- explicit ``overrides``."""
         kw = {}
         for field, env, cast in cls._ENV:
-            default = getattr(cls, field)
-            kw[field] = _env(env, default, cast)
+            kw[field] = _env(env, cast)
         kw.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**kw)
 
@@ -349,7 +349,7 @@ class ParaSearchConfig:
         kw = {}
         for field, env, cast in cls._ENV:
             val = getattr(gb_info, f"para_search_{field}", None)
-            kw[field] = _env(env, getattr(cls, field), cast) if val is None else cast(val)
+            kw[field] = _env(env, cast) if val is None else cast(val)
         kw.update({k: v for k, v in overrides.items() if v is not None})
         return cls(**kw)
 
@@ -537,7 +537,7 @@ def default_search_priors_in(*, dist_lims, ratio_max, use_cupy=False):
     Returns:
         dict: ``priors_in`` keyed by the 9 sampling column names.
     """
-    from eryn.prior import UniformDistribution
+    from eryn.priors import UniformDistribution
 
     def u(a, b):
         return UniformDistribution(float(a), float(b), use_cupy=use_cupy)
@@ -570,9 +570,11 @@ def band_restricted_priors_in(priors_in_global: dict, use_cupy=False) -> dict:
     """
     from copy import deepcopy
 
-    from eryn.prior import UniformDistribution
+    from eryn.priors import UniformDistribution
 
-    src = deepcopy(priors_in_global)
+    from ...sampling.gb_two_groups import without_groups
+
+    src = deepcopy(without_groups(priors_in_global, use_cupy))
     out = {}
     for key, dist in src.items():
         if key in ("f0", "fdot", "Mc", ("f0", "Mc"), ("f0", "fdot")):
@@ -599,9 +601,9 @@ def build_search_prior(priors_in: dict, *, input_basis=SAMPLING_COLUMNS,
         use_cupy (bool, optional): Default ``False``.
 
     Returns:
-        eryn.prior.ProbDistContainer: The prior (``return_gpu=True``).
+        eryn.priors.ProbDistContainer: The prior (``return_gpu=True``).
     """
-    from eryn.prior import ProbDistContainer
+    from eryn.priors import ProbDistContainer
 
     cont = ProbDistContainer(priors_in, return_gpu=True, use_cupy=use_cupy)
     if list(cont.key_order) != list(input_basis):
@@ -695,7 +697,7 @@ class ResidualScorer:
             return 0.0
         from lisatools.sampling.fstat_gridfit import sighet_fstat_ref_margin_hz
 
-        env_sp = os.environ.get("FSTAT_SIGHET_REF_SPACING_HZ", "").strip()
+        env_sp = read_env("FSTAT_SIGHET_REF_SPACING_HZ", "").strip()
         if env_sp:
             return float(env_sp)
         return sighet_fstat_ref_margin_hz(
@@ -703,7 +705,7 @@ class ResidualScorer:
 
     def ref_block(self) -> int:
         """References per resident sig-het block (``FSTAT_SIGHET_REF_BLOCK``, default 512)."""
-        return max(1, int(os.environ.get("FSTAT_SIGHET_REF_BLOCK", "512")))
+        return max(1, int(read_env("FSTAT_SIGHET_REF_BLOCK")))
 
     def fstat_call(self, f0_lims_hz):
         """``call(P) -> (N, M)`` for rows with f0 inside ``f0_lims_hz``."""

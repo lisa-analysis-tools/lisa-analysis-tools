@@ -75,6 +75,8 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
+from ...utils.env_register import read_env
+
 __all__ = ["ENV", "parse_add_info", "add_info_env_value", "run_label", "find_truth",
            "load_added_runs", "compute_recoveries", "overlay_overlap",
            "overlay_snr_completeness", "overlay_recovery_vs_freq", "overlay_hist",
@@ -191,13 +193,12 @@ def parse_add_info(cli: Optional[Sequence[str]] = None, environ=None,
         >>> parse_add_info(["/data/a", "/data/a/", "/data/b"], environ={})
         ['/data/a', '/data/b']
     """
-    env = os.environ if environ is None else environ
     raw = []
     if cli:
         for v in cli:
             raw += _split(v)
     else:
-        raw = _split(env.get(ENV))
+        raw = _split(read_env(ENV, env=environ))
     seen = {_key(base_run_dir)} if base_run_dir else set()
     out = []
     for r in raw:

@@ -52,7 +52,7 @@ class MojitoInfoPathTest(unittest.TestCase):
 
     def test_the_knob_exists_and_is_resolved_once(self):
         src = _monitor_src()
-        self.assertIn('os.environ.get("MOJITO_INFO_PATH")', src)
+        self.assertIn('read_env("MOJITO_INFO_PATH")', src)
         self.assertEqual(src.count("MOJITO_INFO_PATH = "), 1)
 
     def test_it_is_defined_before_BOTH_consumers(self):
@@ -67,7 +67,7 @@ class MojitoInfoPathTest(unittest.TestCase):
         src = _monitor_src()
         i = src.index("SOMS_INJ, SA_INJ = psd_truth_levels")
         self.assertIn(
-            'MOJITO_INFO_PATH or os.environ.get("MOJITO_DATA_PATH")',
+            'MOJITO_INFO_PATH or read_env("MOJITO_DATA_PATH", None)',
             src[i:i + 700])
 
     def test_the_catalogue_lookup_prefers_it_over_the_legacy_vars(self):
@@ -77,7 +77,7 @@ class MojitoInfoPathTest(unittest.TestCase):
         i = src.index("def _resolve_mojito_cat_dir")
         body = src[i:i + 900]
         self.assertLess(body.index("MOJITO_INFO_PATH"),
-                        body.index('os.environ.get("MOJITO_CAT")'))
+                        body.index('read_env("MOJITO_CAT")'))
 
     def test_it_validates_BOTH_subdirectories(self):
         """'the folder that contains catalogues/ and data/' is the
@@ -97,6 +97,8 @@ class MojitoInfoPathTest(unittest.TestCase):
         with neither variable set the page has to say it instead. The
         generator cannot be imported, so its one ``if`` statement for this
         case is run on its own."""
+        from lisatools.utils.env_register import read_env
+
         tree = ast.parse(_monitor_src())
         levels = next(i for i, n in enumerate(tree.body)
                       if ast.unparse(n).startswith("SOMS_INJ, SA_INJ = psd_truth_levels("))
@@ -108,7 +110,7 @@ class MojitoInfoPathTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != "MOJITO_DATA_PATH"}
             if data:
                 env["MOJITO_DATA_PATH"] = data
-            page = dict(os=os, MISSING=[], MOJITO_INFO_PATH=info,
+            page = dict(read_env=read_env, MISSING=[], MOJITO_INFO_PATH=info,
                         SOMS_INJ=1.5e-11, SA_INJ=3e-15)
             with self.subTest(info=info, data=data), \
                     mock.patch.dict(os.environ, env, clear=True):

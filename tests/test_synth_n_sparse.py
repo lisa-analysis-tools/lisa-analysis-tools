@@ -44,15 +44,7 @@ class SharedBytesMirrorTest(unittest.TestCase):
         if wrap_cls is None:
             self.skipTest("GBTDIonTheFlyWrap not exposed on this build")
         try:
-            # Build the TDIConfigWrap directly: TDIConfig.pytdiconfig goes
-            # through backend.pyTDIConfig, which this build does not expose
-            # (the backend name is TDIConfigWrap).
-            import lisatools
-
-            tdi_wrap = lisatools.get_backend("cpu").TDIConfigWrap(
-                *tdi.pytdiconfig_args
-            )
-            wrap = wrap_cls(orbits.pycppdetector, tdi_wrap, 1.0, 0.0)
+            wrap = wrap_cls(orbits.pycppdetector, tdi.pytdiconfig, 1.0, 0.0)
         except Exception as exc:  # pragma: no cover - wrap plumbing differs
             self.skipTest(f"could not construct GBTDIonTheFlyWrap ({exc})")
 
@@ -81,6 +73,11 @@ class ResolverTest(unittest.TestCase):
         self.assertGreater(gb_fd_shared_bytes(2048, 3), A100_LIMIT)
         self.assertLessEqual(gb_fd_shared_bytes(1024, 3), A100_LIMIT)
         self.assertEqual(_largest_fitting_n_sparse(3, A100_LIMIT), 1024)
+
+    def test_the_end_of_the_data_needs_room_too(self):
+        """The kernel holds one sample more than ``N_sparse``."""
+        self.assertEqual(_largest_fitting_n_sparse(3, gb_fd_shared_bytes(1025, 3)), 1024)
+        self.assertEqual(_largest_fitting_n_sparse(3, gb_fd_shared_bytes(1025, 3) - 1), 512)
 
     def test_cpu_backend_is_unbounded(self):
         """CPU holds the same working set on the heap -> preferred value."""

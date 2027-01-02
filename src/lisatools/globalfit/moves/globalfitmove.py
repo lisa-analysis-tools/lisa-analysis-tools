@@ -24,8 +24,7 @@ Contents, in pipeline order:
   production ``source_search`` stage and by ``gb_search_2``'s cycle-end noise
   search (driver ``JointMaxLogLSearch``).
 
-Env knobs read here (all at call time): ``GF_MOVE_TIMING`` / ``GF_MOVE_TIMING_SYNC``
-(default ``0``; launchers ``1`` / ``0``), ``GF_SUBSTATE_CHECK`` (default ``1``),
+Env knobs read here (all at call time): ``GF_SUBSTATE_CHECK`` (default ``1``),
 ``GB_PE_RJ_DRAW_ONE`` (default ``0``; launchers ``1``), ``GB_PE_RJ_FSTAT_FRACTION``
 (``0.8``; launchers ``0.45``), ``GB_PE_RJ_FSTAT_RESIDUAL_SPLIT`` (``0.5``; launchers
 ``0.9``), ``GB_PE_RJ_WARM_FRACTION`` (``0``; launchers ``0.4``),
@@ -33,9 +32,9 @@ Env knobs read here (all at call time): ``GF_MOVE_TIMING`` / ``GF_MOVE_TIMING_SY
 :class:`MaxLogLCombineMove`.
 """
 
+import contextlib
 import dataclasses
 import logging
-import os
 import resource
 import sys
 import time
@@ -44,7 +43,8 @@ import typing
 import numpy as np
 from eryn.moves import CombineMove
 
-from .. import midit_checkpoint
+from ...utils import stagetimer
+from ...utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def ensure_fine_noise_covariance_current(acs, coarse_runtime) -> None:
 
     Called by :meth:`GFCombineMove._gf_precondition` before every non-noise
     sub-move when a wrapped noise move carries an active sidecar. Not reached
-    on the 9mo / 12mo runs (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
+    with the default settings (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
 
     Args:
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`.
@@ -306,6 +306,22 @@ class Move:
             names here.)
         """
         return []
+
+    #: Whether :meth:`before_build` adds a branch to the fit.
+    adds_branch: bool = False
+    #: Whether the noise of the fit comes from it, in place of the instrument model.
+    gives_noise: bool = False
+
+    def before_build(self, fit, general) -> None:
+        """Called by ``fit.build()`` when the data are loaded, before the branches are built.
+
+        For a move that adds the branch that it samples, because what the branch looks like depends
+        on the data. The base class does nothing.
+
+        Args:
+            fit: The :class:`~lisatools.globalfit.stock.base.StockGlobalFit`.
+            general: Its :class:`~lisatools.globalfit.engine.GeneralSetup`, with the data.
+        """
 
     def setup(self, ctx: MoveBuildContext):
         """Build/return the runtime eryn move (``None`` -> ``self`` IS the runtime move).
@@ -690,7 +706,7 @@ def substate_check_enabled() -> bool:
     Returns:
         bool: ``False`` only when ``GF_SUBSTATE_CHECK`` is exactly ``"0"``.
     """
-    return os.environ.get("GF_SUBSTATE_CHECK", "1") != "0"
+    return read_env("GF_SUBSTATE_CHECK") != "0"
 
 
 def pe_rj_fstat_residual_split() -> float:
@@ -715,7 +731,7 @@ def pe_rj_fstat_residual_split() -> float:
     Raises:
         ValueError: The value is not finite or lies outside ``[0, 1]``.
     """
-    raw = os.environ.get("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT", "").strip() or "0.5"
+    raw = read_env("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT").strip() or default_of("GB_PE_RJ_FSTAT_RESIDUAL_SPLIT")
     s = float(raw)
     if not np.isfinite(s) or not (0.0 <= s <= 1.0):
         raise ValueError(
@@ -753,18 +769,16 @@ class GFCombineMove(CombineMove, GlobalFitMove):
       (:meth:`_pe_rj_draw_one_plan`), every other move once in fixed order;
     * the per-move cadence (``move_every``, from each :attr:`Move.every`);
     * ``weighted_cycle`` / ``random_choice`` (below);
-    * the fixed sequential order: eryn's ``CombineMove.propose``, or
-      :meth:`_run_sequence` when timing, a mid-iteration checkpoint or a coarse
-      sidecar is armed (``GF_MOVE_TIMING=1`` on the production runs).
+    * the fixed sequential order (:meth:`_run_sequence`).
 
-    ``GF_MOVE_TIMING=1`` arms per-move instrumentation in :meth:`propose`:
-    one ``[GF_TIMING]`` line per wrapped move per iteration (wall time, peak
-    RSS, cupy pool) plus a ``move=__total__`` per-iteration line.  The env var
-    is read at call time — construction, pickling, and deepcopy behavior are
-    untouched, and with the variable unset the eryn code path runs unchanged.
-    ``GF_MOVE_TIMING_SYNC=1`` additionally synchronizes the current cupy
-    stream at each move boundary so asynchronous kernel time is attributed to
-    the move that launched it.
+    Every wrapped move is a stage of the stage timer
+    (:mod:`lisatools.utils.stagetimer`, ``general.stage_timing``), inside one
+    for the recipe stage. With the timer on, :meth:`propose` also prints one
+    ``[GF_TIMING]`` line per wrapped move per iteration (wall time, peak RSS,
+    cupy pool) plus a ``move=__total__`` per-iteration line, and gives the
+    seconds of each move to the store with the row
+    (``state.gf_seconds``). With ``"exact"`` each move carries the time of
+    its own kernels.
 
     ``random_choice=True`` draws ONE wrapped move per step (uniformly, with
     replacement, from ``model.random``) instead of running all of them in a
@@ -989,7 +1003,8 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         # in for one -- see GBSpecialRJFStatGridMove._fstat_clock.
         # Only the STAGE combine mints the value; nested combines inherit it
         # through _prepare_child, the same way gf_stage_kind propagates.
-        if getattr(self, "gf_is_stage_combine", False):
+        is_stage = getattr(self, "gf_is_stage_combine", False)
+        if is_stage:
             self.gf_iteration = int(getattr(self, "gf_iteration", -1)) + 1
 
         _subs = getattr(state, "sub_states", None) or {}
@@ -999,7 +1014,14 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             # the main state and its sub-state (GF_SUBSTATE_CHECK=0 disables)
             self._check_substate_consistency(state)
 
-        state, accepted = self._propose_moves(model, state)
+        # A nested combine is a stage of the timer already, as one of the moves.
+        self._gf_seconds = {}
+        name = str(getattr(self, "gf_stage_name", "?"))
+        with stagetimer.stage(name) if is_stage else contextlib.nullcontext():
+            state, accepted = self._propose_moves(model, state)
+        if is_stage:  # the saver writes it with the row
+            timing = stagetimer.get_mode() != "off"
+            state.gf_seconds = self._gf_seconds if timing else None
 
         if had_sub_states:
             if getattr(state, "sub_states", None) is None:
@@ -1124,8 +1146,8 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         ``GB_PE_RJ_WARM_FRACTION`` (default ``0``) is P(rj_warm_pe),
         ``GB_PE_RJ_PARA_FRACTION`` (default ``0``) is P(rj_para_search_pe), and
         ``rj_prior_pe`` takes the remainder. Fractions in [0, 1], the three
-        absolute ones summing to at most 1. Read per call like
-        ``GF_MOVE_TIMING`` so a resumed run takes the runbook's value with no
+        absolute ones summing to at most 1. Read per call
+        so a resumed run takes the runbook's value with no
         code change. Production (launchers 0.45 / 0.9 / 0.4 / 0): P(rj_fstat_pe)
         0.045, P(rj_fstat_pe_residual) 0.405, P(rj_prior_pe) 0.15,
         P(rj_warm_pe) 0.4.
@@ -1139,11 +1161,11 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                 absolute fractions summing above 1 (and see
                 :func:`pe_rj_fstat_residual_split`).
         """
-        if os.environ.get("GB_PE_RJ_DRAW_ONE", "0") != "1":
+        if read_env("GB_PE_RJ_DRAW_ONE") != "1":
             return False, None
-        raw_f = os.environ.get("GB_PE_RJ_FSTAT_FRACTION", "0.8")
-        raw_w = os.environ.get("GB_PE_RJ_WARM_FRACTION", "0")
-        raw_p = os.environ.get("GB_PE_RJ_PARA_FRACTION", "0")
+        raw_f = read_env("GB_PE_RJ_FSTAT_FRACTION")
+        raw_w = read_env("GB_PE_RJ_WARM_FRACTION")
+        raw_p = read_env("GB_PE_RJ_PARA_FRACTION")
         p_f, p_w, p_p = float(raw_f), float(raw_w), float(raw_p)
         for name, raw, p in (("GB_PE_RJ_FSTAT_FRACTION", raw_f, p_f),
                              ("GB_PE_RJ_WARM_FRACTION", raw_w, p_w),
@@ -1180,7 +1202,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         rj stages are never touched (kind gate), nor is a PE stage without
         the required pair -- both fall through to the stage's configured mode
         (``weighted_cycle`` / ``random_choice`` / sequential). Logs one
-        ``[GB_PE_RJ_DRAW_ONE]`` line per stage and, with ``GF_MOVE_TIMING=1``,
+        ``[GB_PE_RJ_DRAW_ONE]`` line per stage and, with the stage timer on,
         a ``[GF_TIMING] ... pe_rj_draw_one`` line per draw.
 
         The original two-member form (``rj_fstat_pe`` vs ``rj_prior_pe``, with
@@ -1258,7 +1280,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                 len(plan) - 1,
             )
             self._pe_rj_draw_one_announced = True
-        if os.environ.get("GF_MOVE_TIMING", "0") == "1":
+        if stagetimer.get_mode() != "off":
             print(f"[GF_TIMING] stage={stage} pe_rj_draw_one -> {pick}",
                   flush=True)
         return plan
@@ -1269,10 +1291,11 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         Order of precedence: search legs (:meth:`_propose_leg`), the PE draw-one
         plan (:meth:`_pe_rj_draw_one_plan`, then the cadence over the plan),
         the per-move cadence (``gf_move_every``), ``weighted_cycle``,
-        ``random_choice``, and finally the fixed sequence (eryn's
-        ``CombineMove.propose`` unless ``GF_MOVE_TIMING=1``, a mid-iteration
-        checkpoint or a coarse sidecar routes it through :meth:`_run_sequence`).
-        With ``GF_MOVE_TIMING=1`` every branch also prints its ``[GF_TIMING]``
+        ``random_choice``, and finally the fixed sequence
+        (:meth:`_run_sequence`). Every way goes through
+        :meth:`_gf_precondition`, which tells a move its stage; eryn's own
+        ``CombineMove.propose`` does not, so it is not used.
+        With the stage timer on every branch also prints its ``[GF_TIMING]``
         selection / cadence-skip lines.
 
         Returns:
@@ -1296,7 +1319,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         plan = self._pe_rj_draw_one_plan(model)
         if plan is not None:
             plan, _skipped = self._gf_cadence_plan(plan)
-            if _skipped and os.environ.get("GF_MOVE_TIMING", "0") == "1":
+            if _skipped and stagetimer.get_mode() != "off":
                 print(
                     f"[GF_TIMING] stage={getattr(self, 'gf_stage_name', '?')} "
                     f"cadence skip: {','.join(_skipped)}", flush=True)
@@ -1304,7 +1327,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
 
         if self.gf_move_every is not None:
             due, _skipped = self._gf_cadence_plan(self.moves)
-            if _skipped and os.environ.get("GF_MOVE_TIMING", "0") == "1":
+            if _skipped and stagetimer.get_mode() != "off":
                 print(
                     f"[GF_TIMING] stage={getattr(self, 'gf_stage_name', '?')} "
                     f"cadence skip: {','.join(_skipped)}", flush=True)
@@ -1326,7 +1349,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if w is None:
                 w = np.full(n, 1.0 / n)
             idx = model.random.choice(n, size=n, replace=True, p=w)
-            timing = os.environ.get("GF_MOVE_TIMING", "0") == "1"
+            timing = stagetimer.get_mode() != "off"
             accepted_out = None
             for k in idx:
                 move = self.moves[int(k)]
@@ -1340,20 +1363,10 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                         f"weighted_cycle -> {name}",
                         flush=True,
                     )
-                self._gf_precondition(move, model)
-                state, accepted = move.propose(model, state)
+                state, accepted, _ = self._run_move(move, model, state)
                 accepted_out = (
                     accepted.copy() if accepted_out is None
                     else accepted_out + accepted
-                )
-                # sub-move boundary: coherent resume point (throttled; no-op
-                # unless run.py armed the module on this rank)
-                midit_checkpoint.maybe_write(
-                    state,
-                    tag=(
-                        f"stage={getattr(self, 'gf_stage_name', '?')} after "
-                        f"{getattr(move, 'gf_move_name', type(move).__name__)}"
-                    ),
                 )
             return state, accepted_out
 
@@ -1366,19 +1379,12 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if isinstance(move, tuple):  # (move, weight); weight unused here
                 move = move[0]
             name = getattr(move, "gf_move_name", type(move).__name__)
-            if os.environ.get("GF_MOVE_TIMING", "0") == "1":
+            if stagetimer.get_mode() != "off":
                 print(f"[GF_TIMING] stage={getattr(self, 'gf_stage_name', '?')} "
                       f"random_choice -> {name}", flush=True)
-            self._gf_precondition(move, model)
-            return move.propose(model, state)
+            state, accepted, _ = self._run_move(move, model, state)
+            return state, accepted
 
-        timing = os.environ.get("GF_MOVE_TIMING", "0") == "1"
-        if (
-            not timing
-            and not midit_checkpoint.armed()
-            and self._gf_sidecar_runtime_lookup() is None
-        ):
-            return super().propose(model, state)
         return self._run_sequence(model, state, self.moves)
 
     # ---- search legs --------------------------------------------------------
@@ -1513,28 +1519,38 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                 and getattr(move, "branch_name", None)
                 == getattr(owner, "branch_name", None))
 
+    def _run_move(self, move, model, state):
+        """Prepare one wrapped move and run it, as one stage of the stage timer.
+
+        Returns:
+            tuple: ``(state, accepted, seconds)``; ``seconds`` is 0 when the timer is off.
+        """
+        name = str(getattr(move, "gf_move_name", type(move).__name__))
+        with stagetimer.stage(name) as block:
+            self._gf_precondition(move, model)
+            state, accepted = move.propose(model, state)
+        seconds = getattr(self, "_gf_seconds", None)
+        if seconds is not None:
+            seconds[name] = seconds.get(name, 0.0) + block.seconds
+        return state, accepted, block.seconds
+
     def _run_sequence(self, model, state, moves):
         """Run ``moves`` in order -- eryn CombineMove.propose semantics plus
-        optional [GF_TIMING] instrumentation and mid-iteration checkpoints
-        at the sub-move boundaries (each wrapped move returns a coherent
-        state -- cold rows synced -- so every boundary is a resume point).
+        optional [GF_TIMING] instrumentation.
         ``moves`` is normally ``self.moves``; the PE-only exclusive RJ draw
         passes its per-iteration plan instead.
 
-        With ``GF_MOVE_TIMING=1`` prints one ``[GF_TIMING] stage=... move=...``
+        With the stage timer on prints one ``[GF_TIMING] stage=... move=...``
         line per move (wall time, peak RSS, cupy pool) and a ``move=__total__``
-        line; ``GF_MOVE_TIMING_SYNC=1`` also synchronizes the cupy stream after
-        each move. ``midit_checkpoint.maybe_write`` runs after each move (a
-        no-op unless the run armed it; launchers ``MIDIT_CHECKPOINT=0``).
+        line.
 
         Returns:
             tuple: ``(state, accepted)``, ``accepted`` summed over the moves.
         """
-        timing = os.environ.get("GF_MOVE_TIMING", "0") == "1"
+        timing = stagetimer.get_mode() != "off"
         self._gf_timing_iter = getattr(self, "_gf_timing_iter", 0) + 1
         it = self._gf_timing_iter
         stage = getattr(self, "gf_stage_name", "?")
-        sync = timing and os.environ.get("GF_MOVE_TIMING_SYNC", "0") == "1"
 
         accepted_out = None
         t_all = time.perf_counter()
@@ -1542,17 +1558,9 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if isinstance(move, tuple):
                 move = move[0]
             rss0 = _gf_rss_mb()
-            t0 = time.perf_counter()
-            self._gf_precondition(move, model)
-            state, accepted = move.propose(model, state)
-            if sync and "cupy" in sys.modules:
-                try:
-                    sys.modules["cupy"].cuda.get_current_stream().synchronize()
-                except Exception:
-                    pass
-            name = getattr(move, "gf_move_name", type(move).__name__)
+            state, accepted, wall = self._run_move(move, model, state)
             if timing:
-                wall = time.perf_counter() - t0
+                name = getattr(move, "gf_move_name", type(move).__name__)
                 rss1 = _gf_rss_mb()
                 used, total = _gf_gpu_pool_mb()
                 print(
@@ -1567,9 +1575,6 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             else:
                 # not in place: a user's function may return counts of another type
                 accepted_out = accepted_out + accepted
-            midit_checkpoint.maybe_write(
-                state, tag=f"stage={stage} after {name}"
-            )
         if timing:
             print(
                 f"[GF_TIMING] stage={stage} move=__total__ it={it} "
@@ -1701,7 +1706,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # stage only needs the noise model roughly converged before the next
         # stage samples it in PE mode); MAXLOGL_TOL overrides, 0 restores
         # the strict any-improvement rule.
-        self.tol = float(os.environ.get("MAXLOGL_TOL", tol))
+        self.tol = float(read_env("MAXLOGL_TOL", tol))
         # Hard ceiling on the plateau loop. 0 = unbounded, which is what
         # PSDMove.run_move_max_likelihood does -- fine when one move owns a
         # cheap likelihood, dangerous here: this can wrap several moves over
@@ -1709,7 +1714,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # back to the ACA route), so a likelihood that keeps twitching by
         # 1e-9 never trips the plateau and the stage never ends.
         # MAXLOGL_MAX_ITER overrides.
-        self.max_iter = int(os.environ.get("MAXLOGL_MAX_ITER", max_iter))
+        self.max_iter = int(read_env("MAXLOGL_MAX_ITER", max_iter))
 
     def _propose_moves(self, model, state):
         """One chunk of the joint plateau loop (see the class docstring).
@@ -1741,7 +1746,7 @@ class MaxLogLCombineMove(GFCombineMove):
             self.maxlogl_plateau_done = False
         _cap = getattr(self, "iters_per_step", None)
         max_inner = (
-            int(os.environ.get("MAXLOGL_ITERS_PER_STEP", "10"))
+            int(read_env("MAXLOGL_ITERS_PER_STEP"))
             if _cap is None else int(_cap)
         )
         # ---- PER-WALKER PLATEAU (user ruling 2026-09-26) -------------------
@@ -1764,7 +1769,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # its own changed_once latch, and the stage advances only when the
         # LAGGARD has plateaued. MAXLOGL_PER_WALKER=0 restores the old
         # best-walker scalar rule bit-identically.
-        _pw_env = os.environ.get("MAXLOGL_PER_WALKER", "1").strip()
+        _pw_env = read_env("MAXLOGL_PER_WALKER").strip()
         per_walker = _pw_env not in ("0", "false", "False", "no", "off", "")
         if not hasattr(self, "_ml_state"):
             _n = 1
@@ -1808,7 +1813,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # is independent of this and is ON by default.
         _freeze = (
             per_walker
-            and os.environ.get("MAXLOGL_FREEZE_CONVERGED", "0").strip()
+            and read_env("MAXLOGL_FREEZE_CONVERGED").strip()
             in ("1", "true", "True", "yes", "on")
             and str(getattr(self, "gf_stage_kind", "")) == "search"
         )
@@ -1819,7 +1824,7 @@ class MaxLogLCombineMove(GFCombineMove):
         # output and no fixed length, so without it a long stage is
         # indistinguishable from a hung one -- which is exactly what the
         # first full-band run looked like. MAXLOGL_LOG_EVERY=0 silences it.
-        log_every = int(os.environ.get("MAXLOGL_LOG_EVERY", "1"))
+        log_every = int(read_env("MAXLOGL_LOG_EVERY"))
         inner = 0
         while inner < max_inner and (
             int(ms["num_so_far"].min()) < self.num_checks or accepted is None

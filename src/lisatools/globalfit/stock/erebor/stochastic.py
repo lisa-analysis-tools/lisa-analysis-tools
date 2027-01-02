@@ -25,7 +25,7 @@ from typing import Optional
 
 import numpy as np
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import TransformContainer
 
 from ...engine import GeneralSetup, Settings, Setup
@@ -33,6 +33,7 @@ from ...hdfbackend import ModuleSubBackend
 from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 
 
 @dataclasses.dataclass
@@ -65,8 +66,15 @@ class SGWBSettings(Settings):
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``SGWB_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``SGWB_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``SGWB_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``SGWB_EIGEN_INFO``. Default ``"ll"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Finite-difference step of the information matrix, as a
             fraction of each prior-box width. Env ``SGWB_EIGEN_EPS_REL``.
             Default 1e-4.
@@ -80,15 +88,13 @@ class SGWBSettings(Settings):
     """
 
     # the sgwb move's OWN ladder size (noise-move split 2026-07)
-    ntemps: int = dataclasses.field(default_factory=env_default("SGWB_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("SGWB_NTEMPS"))
     sgwb_kwargs: typing.Dict = dataclasses.field(default_factory=dict)
     transform: Optional[TransformContainer] = None
     nleaves_max: int = 1
     nleaves_min: int = 1
     ndim: int = 2
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("SGWB_NUM_PROP_REPEATS", 50, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("SGWB_NUM_PROP_REPEATS"))
     injection: Optional[np.ndarray] = None
     # SGWB spectral-template choice for this branch — swap it the way a source
     # branch swaps its waveform (``fit.sgwb.stochastic_fn = "LogNormalSGWB"``,
@@ -98,15 +104,10 @@ class SGWBSettings(Settings):
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
     # walkers). See PSDMove._resolve_inner_kind.
-    inner_move_kind: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SGWB_INNER_MOVE_KIND", None, str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("SGWB_EIGEN_REFRESH", 10, int)
-    )
-    eigen_eps_rel: float = dataclasses.field(
-        default_factory=env_default("SGWB_EIGEN_EPS_REL", 1e-4, float)
-    )
+    inner_move_kind: typing.Optional[str] = dataclasses.field(default_factory=env_default("SGWB_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("SGWB_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("SGWB_EIGEN_INFO", cast=eigen_info_route))
+    eigen_eps_rel: float = dataclasses.field(default_factory=env_default("SGWB_EIGEN_EPS_REL"))
 
 
 class SGWBSetup(Setup):
@@ -163,8 +164,8 @@ class SGWBSetup(Setup):
             # (detectable-in-short-datastream) injection like log10_A = -9.5;
             # variants that inject such a background must override the prior.
             priors_sgwb = {
-                0: uniform_dist(-22.0, -18.0),  # log10_A
-                1: uniform_dist(-1.0, 2.0),  # alpha
+                0: UniformDistribution(-22.0, -18.0),  # log10_A
+                1: UniformDistribution(-1.0, 2.0),  # alpha
             }
 
             self.priors = {"sgwb": ProbDistContainer(priors_sgwb)}

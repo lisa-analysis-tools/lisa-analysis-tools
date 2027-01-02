@@ -70,6 +70,10 @@ class StochasticContribution(ABC):
     """
 
     ndim = None
+    #: ``get_Sh`` is the spectrum of each polarization that belongs to an energy density
+    #: ``Omega_gw``. Then the response of TDI is fixed by physics, and the noise model applies
+    #: it (``Sensitivity.background_factor``). For the foreground the amplitude is a free number.
+    energy_density = False
     added_stochastic_list = []
 
     @classmethod
@@ -392,6 +396,8 @@ class FittedHyperbolicTangentGalacticForeground(HyperbolicTangentGalacticForegro
 
         if Tobs > cls.Tmax:
             raise ValueError("Tobs is greater than the maximum allowable fit which is 10 years.")
+        if Tobs < 3600.0:
+            warnings.warn(f"The foreground of {Tobs} s of data is asked for. Tobs is in seconds, not in years.")
 
         # Interpolate
         tck1 = interpolate.splrep(cls.Xobs, cls.F1, s=0, k=1)
@@ -444,6 +450,7 @@ class PowerLawSGWB(StochasticContribution):
     """
 
     ndim = 2
+    energy_density = True
 
     @staticmethod
     def specific_Sh_function(
@@ -492,6 +499,7 @@ class LogNormalSGWB(StochasticContribution):
     """
 
     ndim = 3
+    energy_density = True
 
     @staticmethod
     def specific_Sh_function(
@@ -575,6 +583,7 @@ class PhaseTransitionSGWB(StochasticContribution):
     """
 
     ndim = 4
+    energy_density = True
 
     @staticmethod
     def specific_Sh_function(
@@ -676,10 +685,9 @@ def get_default_stochastic_from_str(stochastic: str) -> StochasticContribution:
         >>> get_default_stochastic_from_str("PowerLawSGWB").ndim
         2
     """
-    if stochastic not in (__stock_gb_stochastic_options__ + __stock_sgwb_options__):
-        raise ValueError(
-            "Requested string stochastic is not available. See lisatools.stochastic documentation."
-        )
+    names = __stock_gb_stochastic_options__ + __stock_sgwb_options__
+    if stochastic not in names:
+        raise ValueError(f"There is no stochastic signal {stochastic!r}. The names are: {', '.join(names)}.")
     return globals()[stochastic]
 
 

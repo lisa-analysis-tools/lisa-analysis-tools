@@ -31,6 +31,7 @@ configured once per identity and shared (``LISATOOLS_ORBITS_CACHE``; see
 """
 
 from __future__ import annotations
+from ..utils.env_register import read_env
 
 __all__ = [
     "FDTDIonTheFly", "FDTDIOutput", "GBFDTDIonTheFly", "GBTDIonTheFly", "SOBBHTDIonTheFly",
@@ -135,7 +136,7 @@ def _get_configured_orbits(orbits):
     """
     import os
 
-    if os.environ.get("LISATOOLS_ORBITS_CACHE", "1") == "0":
+    if read_env("LISATOOLS_ORBITS_CACHE") == "0":
         out = deepcopy(orbits)
         out.pycppdetector_args
         return out
@@ -162,8 +163,8 @@ from lisatools.detector import EqualArmlengthOrbits, Orbits
 from lisatools.utils.utility import AET
 from gpubackendtools import wrapper
             
+from ..utils.citations import REFERENCE, Citable
 from ..utils.parallelbase import LISAToolsParallelModule
-from ..utils.stagetimer import TIMING, TIMERS, TIMER_COUNTS
 from ..utils.stagetimer import stage as _stage
 from .tdiconfig import TDIConfig
 
@@ -198,7 +199,7 @@ class CubicSpline:
     """
     pass
 
-class TDIonTheFly(LISAToolsParallelModule):
+class TDIonTheFly(LISAToolsParallelModule, Citable):
     """Base class for LISA TDI on the fly (backend, orbits and TDI configuration).
 
     Holds the backend, the configured orbits (``cpp_orbits``, a backend
@@ -262,9 +263,9 @@ class TDIonTheFly(LISAToolsParallelModule):
         super().__init__(force_backend=force_backend)
 
         # setup orbits
-        with _stage("3a_orbits_setter", self.xp):
+        with _stage("3a_orbits_setter"):
             self.orbits = orbits
-        with _stage("3b_tdi_config_setter", self.xp):
+        with _stage("3b_tdi_config_setter"):
             self.tdi_config = tdi_config
         # setup TDI info
         
@@ -310,21 +311,18 @@ class TDIonTheFly(LISAToolsParallelModule):
 
         # Reuses an identically-configured Orbits instead of re-splining the
         # orbit tables on every waveform call. See _get_configured_orbits.
-        with _stage("3a1_get_configured_orbits", self.xp):
+        with _stage("3a1_get_configured_orbits"):
             self._orbits = _get_configured_orbits(orbits)
 
         # pycppdetector_args triggers lazy configuration if needed.
-        with _stage("3a2_OrbitsWrap", self.xp):
+        with _stage("3a2_OrbitsWrap"):
             self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
     
-    @property
-    def citation(self):
-        """str: Citations for this code (currently a placeholder string)."""
+    @classmethod
+    def module_references(cls):
+        """The package, and the paper on the response."""
+        return [REFERENCE.LISATOOLS_PACKAGE, REFERENCE.LISA_RESPONSE_KATZ_2022]
 
-        return """
-        # TODO add
-        """
-    
     @classmethod
     def supported_backends(cls):
         """Return ``"<prefix>_<tag>"`` for ``cuda13x``, ``cuda12x``, ``cuda11x``, ``cpu``, ``jax``.
@@ -371,7 +369,7 @@ class TDIonTheFly(LISAToolsParallelModule):
         assert int(np.prod(self.t_arr.shape)) == self.N * self.num_sub
 
         _wg = self.wave_gen
-        with _stage("4b_run_wave_tdi_kernel", self.xp):
+        with _stage("4b_run_wave_tdi_kernel"):
             _wg.run_wave_tdi_wrap(
                 tdi_channels_arr,
                 tdi_amp, tdi_phase,
@@ -397,7 +395,7 @@ class TDIonTheFly(LISAToolsParallelModule):
     
     def _timed_from_tdi_output(self, tdi_output, fill_splines=False):
         """:meth:`from_tdi_output` inside the ``4c_from_tdi_output_splines`` stage timer."""
-        with _stage("4c_from_tdi_output_splines", self.xp):
+        with _stage("4c_from_tdi_output_splines"):
             return self.from_tdi_output(tdi_output, fill_splines=fill_splines)
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
@@ -486,42 +484,15 @@ class TDTDIonTheFly(TDIonTheFly):
             phase = self.xp.atleast_2d(self.xp.asarray(phase))
 
             # TODO: improve when gbt is fixed up
-            with _stage("3c_ampphase_spline_build", self.xp):
+            with _stage("3c_ampphase_spline_build"):
                 amp = CubicSplineInterpolant(t_input.copy(), amp, force_backend=self.backend.name.split("_")[-1])
                 phase = CubicSplineInterpolant(t_input.copy(), phase, force_backend=self.backend.name.split("_")[-1])
             
-        elif isinstance(amp, CubicSpline_scipy):
-            raise NotImplementedError
-            assert isinstance(phase, CubicSpline_scipy)
-
-            self.spline_length = phase.c.shape[-1] + 1
-
-            phase_y = phase.c[3, :].copy()
-            phase_c1 = phase.c[2, :].copy()
-            phase_c2 = phase.c[1, :].copy()
-            phase_c3 = phase.c[0, :].copy()
-
-            amp_y = amp.c[3, :].copy()
-            amp_c1 = amp.c[2, :].copy()
-            amp_c2 = amp.c[1, :].copy()
-            amp_c3 = amp.c[0, :].copy()
-
-            # convert to pointers
-            targs, twkargs = wrapper(t, phase_y, phase_c1, phase_c2, phase_c3, amp_y, amp_c1, amp_c2, amp_c3)
-            (_t, _phase_y, _phase_c1, _phase_c2, _phase_c3, _amp_y, _amp_c1, _amp_c2, _amp_c3) = targs
-            phase = self.backend.pyCubicSplineWrap(_t, _phase_y, _phase_c1, _phase_c2, _phase_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-            amp = self.backend.pyCubicSplineWrap(_t, _amp_y, _amp_c1, _amp_c2, _amp_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-
-        elif isinstance(amp, CubicSplineInterpolant):
-            assert isinstance(phase, CubicSplineInterpolant)
-            raise NotImplementedError(
-                "CubicSplineInterpolant amp/phase input is not yet wired into "
-                "TDIonTheFly; pass scipy.CubicSpline objects (handled above) "
-                "or pre-built pyCubicSplineWrap instances instead."
-            )
+        elif isinstance(amp, (CubicSpline_scipy, CubicSplineInterpolant)):
+            raise NotImplementedError("Give amp and phase as arrays, and their times as t_input, not as splines.")
 
         else:
-            raise ValueError("# TODO: fix this.")
+            raise ValueError(f"amp and phase have to be NumPy or CuPy arrays, not {type(amp).__name__}.")
         
         self.t_arr = self.xp.atleast_2d(self.xp.asarray(t))
 
@@ -546,7 +517,7 @@ class TDTDIonTheFly(TDIonTheFly):
     @property
     def wave_gen(self) -> callable:
         """A new backend ``TDSplineTDIWaveformWrap`` over the amp / phase splines (per access)."""
-        with _stage("4a_wave_gen_wrap_build", self.xp):
+        with _stage("4a_wave_gen_wrap_build"):
             self.cpp_amp = self.backend.CubicSplineWrap(*self.amp.cpp_class_args)
             self.cpp_phase = self.backend.CubicSplineWrap(*self.phase.cpp_class_args)
             self._wave_gen = self.backend.TDSplineTDIWaveformWrap(self.cpp_orbits, self.cpp_tdi_config, self.cpp_amp, self.cpp_phase)
@@ -916,32 +887,14 @@ class FDTDIonTheFly(TDIonTheFly):
             
 
         elif isinstance(amp, CubicSpline_scipy):
-            assert isinstance(freq, CubicSpline_scipy)
-            raise NotImplementedError
-            self.spline_length = freq.c.shape[-1] + 1
-
-            freq_y = freq.c[3, :].copy()
-            freq_c1 = freq.c[2, :].copy()
-            freq_c2 = freq.c[1, :].copy()
-            freq_c3 = freq.c[0, :].copy()
-
-            amp_y = amp.c[3, :].copy()
-            amp_c1 = amp.c[2, :].copy()
-            amp_c2 = amp.c[1, :].copy()
-            amp_c3 = amp.c[0, :].copy()
-
-            # convert to pointers
-            targs, twkargs = wrapper(t, freq_y, freq_c1, freq_c2, freq_c3, amp_y, amp_c1, amp_c2, amp_c3)
-            (_t, _freq_y, _freq_c1, _freq_c2, _freq_c3, _amp_y, _amp_c1, _amp_c2, _amp_c3) = targs
-            freq = self.backend.pyCubicSplineWrap(_t, _freq_y, _freq_c1, _freq_c2, _freq_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-            amp = self.backend.pyCubicSplineWrap(_t, _amp_y, _amp_c1, _amp_c2, _amp_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
+            raise NotImplementedError("Give amp and freq as arrays, and their times as t_input, not as splines of scipy.")
 
         elif isinstance(amp, CubicSplineInterpolant):
             assert isinstance(freq, CubicSplineInterpolant)
             # f = freq.y, t = freq.x
 
         else:
-            raise ValueError("# TODO: fix this.")
+            raise ValueError(f"amp and freq have to be NumPy or CuPy arrays, not {type(amp).__name__}.")
         
         self.t_arr = self.xp.atleast_2d(self.xp.asarray(t))
         
@@ -1305,6 +1258,7 @@ class GBTDIonTheFly(TDIonTheFly):
             tdi_amp.reshape(reshape_shape),
             tdi_phase.reshape(reshape_shape),
             phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,  # the output below has its own
             force_backend=self.backend
         ), fill_splines=return_spline)
 
@@ -1437,6 +1391,7 @@ class SOBBHTDIonTheFly(TDIonTheFly):
             tdi_amp.reshape(reshape_shape),
             tdi_phase.reshape(reshape_shape),
             phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,  # the output below has its own
             force_backend=self.backend
         ), fill_splines=return_spline)
 
@@ -1481,13 +1436,18 @@ class TDDenseTDIonTheFly(TDIonTheFly):
         orbits (optional): As in :class:`TDIonTheFly`. Default ``None``
             (equal-arm; the global fit passes its unequal-arm orbits).
         force_backend (str, optional): ``lisatools`` backend flavor.
+        partners (tuple, optional): ``(partner, ratio)``, both ``(num_sub,)``, for harmonics
+            whose ``(-m, -k, -n)`` is in the list as well: harmonic ``partner[s]`` has the
+            amplitude ``ratio[s]`` times the conjugate of the one of ``s``, and is made from
+            the strain of ``s`` instead of evaluating it. ``-1``: no partner; ``-2``: ``s``
+            is the partner of another harmonic. ``None`` (default): every harmonic is evaluated.
 
     Raises:
         RuntimeError: The backend module has no ``TDDenseTDIWaveformWrap``.
     """
 
     def __init__(self, t, sub_offsets, sub_mkn, t_knots, n_knots, phase_coeffs, amp_re, amp_im,
-                 amp_factor=1.0, tdi_config=None, orbits=None, force_backend=None):
+                 amp_factor=1.0, tdi_config=None, orbits=None, force_backend=None, partners=None):
         sub_offsets = np.asarray(sub_offsets.get() if hasattr(sub_offsets, "get") else sub_offsets, dtype=np.int32)
         num_sub = int(sub_offsets[-1])
         super().__init__(1.0, num_sub, n_params=4, tdi_config=tdi_config, orbits=orbits, force_backend=force_backend)
@@ -1513,6 +1473,10 @@ class TDDenseTDIonTheFly(TDIonTheFly):
             self.cpp_orbits, self.cpp_tdi_config, self.n_temp, self.K, num_sub, self.amp_factor,
             self.sub_temp, self.sub_mkn.ravel(), self.n_knots, self.t_knots.ravel(),
             self.phase_coeffs.ravel(), self.amp_re.ravel(), self.amp_im.ravel())
+        if partners is not None and hasattr(self.wave_gen, "set_partners"):    # not in an older module
+            self.partner = xp.ascontiguousarray(xp.asarray(partners[0], dtype=xp.int32))
+            self.partner_ratio = xp.ascontiguousarray(xp.asarray(partners[1], dtype=complex))
+            self.wave_gen.set_partners(self.partner, self.partner_ratio)
 
     def _run(self, params):
         """Run the full kernel; return flat ``(chans, amp, phase, phi_ref)`` buffers.

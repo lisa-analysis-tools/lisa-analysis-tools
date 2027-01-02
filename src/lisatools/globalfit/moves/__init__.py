@@ -10,6 +10,8 @@ iteration. This package re-exports the classes the recipe builders
   ``FunctionMove``, the ``GlobalFitMove`` mixin and the per-stage ``GFCombineMove``;
 * simple branches (:mod:`~lisatools.globalfit.moves.slicemove`): ``SliceMove``, for a branch that
   was added without a move;
+* blocks of other packages (:mod:`~lisatools.globalfit.moves.externalblock`): ``ExternalBlockMove``,
+  which ``fit.add_block`` makes;
 * GB / VGB (:mod:`~lisatools.globalfit.moves.gbspecialstretch`): ``GBSpecialStretchMove``
   (``in_model*``), ``VGBSpecialStretchMove`` (``vgb_pe``), ``GBSpecialRJPriorMove``
   (``rj_prior_*``, ``rj_warm_*``), ``GBSpecialRJFStatGridMove`` (``rj_fstat_*``),
@@ -35,7 +37,9 @@ import pkgutil
 #: Public class -> the submodule that defines it.
 _DEFINED_IN = {
     "ResidualAddOneRemoveOneMove": "addremovemove",
+    "BlockError": "externalblock",
     "EMRIDirectLikeMove": "emridirectmove",
+    "ExternalBlockMove": "externalblock",
     "FunctionMove": "functionmove",
     "GBSpecialRJFStatGridMove": "gbspecialstretch",
     "GBSpecialRJPriorMove": "gbspecialstretch",

@@ -17,8 +17,8 @@ These tests pin the parity structurally, without a GPU or a data build:
   under the same environment, and always carry an explicit ``tukey_alpha``;
 * the shared build-time checks refuse the silently-degrading configurations
   (v5 without v4 knots / band; a taper the time crop does not exclude);
-* the lookup-built carrier reference (SIGHET_REF_BUILD / SIGHET_ANCHOR_ENGINE) is off
-  by default and reaches both branches identically when asked for.
+* the lookup-built carrier reference (SIGHET_REF_BUILD / SIGHET_ANCHOR_ENGINE) is on
+  by default, reaches both branches identically, and can be switched off.
 """
 
 import dataclasses
@@ -102,8 +102,16 @@ class SigHetEngineKwargsTest(unittest.TestCase):
         self.assertEqual(vgb_kw["n_cp_build"], 256)
         self.assertEqual(vgb_kw["n_sparse_fd"], 512)
 
-    def test_lookup_reference_off_by_default(self):
+    def test_lookup_reference_on_by_default(self):
         with _sighet_env_cleared():
+            for info in (GBNoFgGBSettings(), VGBSettings()):
+                kw = sighet_engine_kwargs(info)
+                self.assertIn("lookup_table", kw)
+                self.assertEqual(kw["anchor_engine"], "lookup")
+
+    def test_lookup_reference_off(self):
+        env = {"SIGHET_REF_BUILD": "fd", "SIGHET_ANCHOR_ENGINE": "chunked"}
+        with _sighet_env_cleared(), mock.patch.dict(os.environ, env):
             for info in (GBNoFgGBSettings(), VGBSettings()):
                 kw = sighet_engine_kwargs(info)
                 self.assertNotIn("lookup_table", kw)
@@ -123,7 +131,7 @@ class SigHetEngineKwargsTest(unittest.TestCase):
 
     def test_lookup_anchor_needs_the_lookup_reference(self):
         with _sighet_env_cleared(), mock.patch.dict(
-                os.environ, {"SIGHET_ANCHOR_ENGINE": "lookup"}):
+                os.environ, {"SIGHET_REF_BUILD": "fd", "SIGHET_ANCHOR_ENGINE": "lookup"}):
             info = GBNoFgGBSettings()
         with self.assertRaises(ValueError):
             sighet_engine_kwargs(info)

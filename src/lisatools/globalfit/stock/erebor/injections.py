@@ -27,6 +27,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import (
     FDSettings,
     TDSettings,
@@ -41,7 +42,9 @@ from lisatools.sensitivity import (
     CompositeSensitivityBackend,
     CompositeSensitivityMatrix,
     GalacticForeground,
+    UnequalArmInstrumentNoise,
     generate_correlated_instrument_noise_td,
+    link_delays_of_span,
 )
 from lisatools.stochastic import FittedHyperbolicTangentGalacticForeground
 from lisatools.utils.constants import YRSID_SI
@@ -57,6 +60,7 @@ from .wrappers import (
     get_mbh_phenom_wave_gen,
     get_sobbh_response_wrapper,
 )
+from ....utils.env_register import read_env
 
 import logging
 
@@ -81,7 +85,9 @@ def gb_fd_shared_bytes(n_sparse: int, nchannels: int) -> int:
     the synthetic generator uses ``n_cp_sig = 0``, i.e. the direct path.
 
     Args:
-        n_sparse: Heterodyne FFT length ``N_sparse``.
+        n_sparse: Heterodyne FFT length ``N_sparse``. The kernels of
+            ``GBFDComputations`` hold one sample more, the end of the data,
+            so ask for ``N_sparse + 1`` there.
         nchannels: TDI channels (3 for XYZ).
 
     Returns:
@@ -128,11 +134,11 @@ def _resolve_synth_n_sparse(nchannels: int, force_backend: Optional[str]) -> int
     kernel launch, which points at neither the knob nor the limit.
     """
     limit = gb_fd_shared_limit(force_backend)
-    explicit = os.environ.get("GB_SYNTH_N_SPARSE", "").strip()
+    explicit = read_env("GB_SYNTH_N_SPARSE", "").strip()
 
     if explicit:
         n = int(explicit)
-        need = gb_fd_shared_bytes(n, nchannels)
+        need = gb_fd_shared_bytes(n + 1, nchannels)
         if limit is not None and need > limit:
             raise ValueError(
                 f"GB_SYNTH_N_SPARSE={n} needs {need / 1024:.0f} KB of shared "
@@ -151,10 +157,10 @@ def _resolve_synth_n_sparse(nchannels: int, force_backend: Optional[str]) -> int
         logger.info(
             "synthetic GB: N_sparse %d (not the preferred %d) -- %d channels "
             "would need %.0f KB of shared memory against this device's "
-            "%.0f KB/block. Accuracy is ~first order in N_sparse; set "
+            "%.0f KB/block. The error falls as 1 / N_sparse; set "
             "GB_SYNTH_N_SPARSE to override.",
             n, _SYNTH_N_SPARSE_PREFERRED, nchannels,
-            gb_fd_shared_bytes(_SYNTH_N_SPARSE_PREFERRED, nchannels) / 1024,
+            gb_fd_shared_bytes(_SYNTH_N_SPARSE_PREFERRED + 1, nchannels) / 1024,
             limit / 1024,
         )
     return n
@@ -164,7 +170,7 @@ def _largest_fitting_n_sparse(nchannels: int, limit: int) -> int:
     """Largest power-of-two ``N_sparse`` within ``limit``, capped at the
     preferred value. Powers of two because the kernel FFTs this length."""
     n = _SYNTH_N_SPARSE_PREFERRED
-    while n > 64 and gb_fd_shared_bytes(n, nchannels) > limit:
+    while n > 64 and gb_fd_shared_bytes(n + 1, nchannels) > limit:
         n //= 2
     return n
 
@@ -389,6 +395,16 @@ GB_INJECTION_PARAMS = np.array(
     ]
 )
 
+# The binaries of ``gb_no_fg``, whose narrow band (7.36 to 7.78 mHz) holds none of
+# the two above. Their signal-to-noise ratio is 16 to 25 in two weeks of data.
+GB_NO_FG_INJECTION_PARAMS = np.array(
+    [
+        [1.0e-22, 7.45e-3, 1.0e-15, 0.0, 1.0, 0.6, 0.4, 1.5, 0.3],
+        [0.7e-22, 7.56e-3, 1.0e-15, 0.0, 2.0, 1.0, 1.0, 4.0, -0.6],
+        [1.2e-22, 7.68e-3, 1.0e-15, 0.0, 3.0, 2.3, 0.7, 2.7, 0.1],
+    ]
+)
+
 
 class SyntheticGBProcessingStep(BaseProcessingStep):
     """In-process synthetic GB injection.
@@ -401,9 +417,7 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
     frequency-domain analog of the WDM comp the GB branch analyses with.
     ONE batched kernel accumulates every source into the global template on
     device, so this scales to a whole-galaxy injection; a per-source
-    generator does not. It needs none of the legacy ``SharedMemoryGBGPU.cu``
-    kernels, so it works against a GBGPU built with
-    ``-DGBGPU_WITH_SHAREDMEM=OFF``.
+    generator does not.
 
     Args:
         Tobs: Observation time in seconds.
@@ -452,7 +466,6 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
     ):
         from gbgpu.gbcomps import GBFDComputations
 
-        from lisatools.detector import EqualArmlengthOrbits
         from lisatools.domains import FDSettings
 
         params = np.atleast_2d(injection_params).astype(np.float64)
@@ -483,7 +496,7 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         # This replaced the legacy ``GBGPU.generate_global_template`` in
         # 2026-08. Three things fall out:
         #
-        #  * No phase-convention fixup. The legacy fastGB kernel carries
+        #  * No phase-convention fixup. The class ``GBGPU`` carries
         #    e^{+i*phi0} and needed ``flip_ref_phase=True`` to match the
         #    analysis side's LDC/JaxGB e^{-i*phi0}; getting that wrong left
         #    every source dephased by 2*phi0 (measured 2026-07-23 as
@@ -498,9 +511,6 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         #    construction: a millionth of the power is left, measured in
         #    tests/test_synthetic_binaries_null.py. A run does not need a
         #    truth-null read (expect ~0) before relying on it.
-        #  * Drops the last data-path dependency on the legacy
-        #    SharedMemoryGBGPU.cu family, so a GBGPU built with
-        #    -DGBGPU_WITH_SHAREDMEM=OFF can generate synthetic GB data.
         #
         # t_ref = t_start matches what the analysis branch uses in synthetic
         # mode (gb_no_fg.py: ``gb.t0 = ... else synthetic_t_start``), and the
@@ -512,18 +522,22 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
             force_backend=force_backend,
         )
         # N_sparse is THE accuracy knob and the comp's own default (256) is
-        # far too coarse for an injection. Measured against a converged
-        # GBTDIonTheFly reference (itself exact: 16k vs 64k spline nodes
-        # agree to 3e-19), |a-b|^2/|b|^2 on the stock 2-source table:
+        # far too coarse for an injection. Error |a-b|^2/|b|^2 of the time
+        # series against GBTDIonTheFly on 16384 times, for the stock 2-source
+        # table (December 2026):
         #
-        #     N_sparse    256     512    1024    2048    4096    8192
-        #     Tobs =  4d  5.4e-3  2.7e-3 1.3e-3  6.6e-4  3.2e-4  1.5e-4
-        #     Tobs = 30d                         1.6e-4  8.2e-5  4.1e-5
+        #     N_sparse             256     512     1024    2048    4096
+        #     Tobs =  4d  all      5.6e-4  2.8e-4  1.4e-4  7.1e-5  3.2e-5
+        #                 inside   8.0e-6  2.0e-6  5.0e-7  1.2e-7  3.2e-8
+        #     Tobs = 90d  all      5.7e-4  2.8e-4  1.4e-4  7.1e-5  3.6e-5
+        #                 inside   8.2e-6  2.0e-6  5.1e-7  1.3e-7  3.2e-8
         #
-        # First-order convergence (halves per doubling), and it gets BETTER
-        # with Tobs, so 2048 is <= 1.6e-4 at the 90-d production baseline --
-        # comfortably past the ~5.6e-4 the retired legacy FD kernel managed
-        # against the same reference. Raise it if a run needs more.
+        # "inside" leaves out 3 per cent of the time at each end, as a fit in
+        # the WDM domain does (edge crop). What is missing are the frequencies
+        # outside of the N_sparse bins around each source: the data start and
+        # stop abruptly, and the wings of that fall slowly. On these bins the
+        # template is good to better than 1e-5 for months of data. Raise
+        # N_sparse if a run needs more.
         #
         # ...but ONLY if it fits. The FD kernel keeps its whole per-source
         # working set in SHARED memory, so N_sparse is capped by the device,
@@ -1407,6 +1421,9 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
         mbh_phenom_kwargs: Extra :func:`~.wrappers.get_mbh_phenom_wave_gen`
             kwargs for synthesized MBH streams (so they match the branch
             template).
+        unequal_arm: Draw the synthetic noise with the arm lengths of the data's
+            orbits (see :func:`~lisatools.sensitivity.link_delays_of_span`).
+            Default ``False``: equal arms.
         source_types: Explicit stream list, used verbatim (upper-cased);
             ``None`` derives it from the non-empty ``source_ids`` classes.
 
@@ -1447,6 +1464,7 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
         synth_force_backend: str = "cpu",
         mbh_phenom_kwargs: Optional[dict] = None,
         source_types: Optional[list] = None,
+        unequal_arm: bool = False,
     ):
         if add_instrument_noise not in (False, True, "synthetic", "mojito"):
             raise ValueError(
@@ -1527,6 +1545,8 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
                 Soms_d=noise_soms_d, Sa_a=noise_sa_a,
                 tdi_generation=tdi_generation, seed=noise_seed,
                 model_name=noise_model_name,
+                ltts=link_delays_of_span(self.orbits, grid.t0, N * self.dt)
+                if unequal_arm else None,
             )
             combined = combined + np.asarray(
                 place_td_signal_on_grid(noise_td[:nch], grid).arr
@@ -1714,7 +1734,9 @@ class SyntheticDataProcessor(BaseProcessingStep):
             the MBH and SOBBH rows (the EMRI rows are ecliptic, whatever the
             orbits). Default ``None``:
             :class:`~lisatools.detector.EqualArmlengthOrbits` in ICRS, as in
-            the stock fits.
+            the stock fits. With ``unequal_arm`` the noise has their arm lengths.
+        unequal_arm: Draw the noise with the arm lengths of the orbits, as the fit
+            models it. Default ``False``: equal arms.
 
     Raises:
         ValueError: ``add_instrument_noise="mojito"``.
@@ -1749,6 +1771,7 @@ class SyntheticDataProcessor(BaseProcessingStep):
         annual_phase0: float = 0.0,
         tdi_generation: int = 2,
         orbits=None,
+        unequal_arm: bool = False,
     ):
         from lisatools.detector import EqualArmlengthOrbits
 
@@ -1806,6 +1829,8 @@ class SyntheticDataProcessor(BaseProcessingStep):
                 Soms_d=noise_soms_d, Sa_a=noise_sa_a,
                 tdi_generation=tdi_generation, seed=noise_seed,
                 model_name=noise_model_name,
+                ltts=link_delays_of_span(orbits or EqualArmlengthOrbits(), t_start,
+                                         target_N * dt) if unequal_arm else None,
             )[:nchannels]
             combined = combined + noise_td
         if add_galactic_foreground:
@@ -1880,6 +1905,14 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
         seed: RNG seed for the noise draw (reproducible data).
         t_start: Start time of the stream (seconds).
         nchannels: Number of TDI channels (3 for XYZ).
+        orbits: The run's orbits, for the arm lengths of ``unequal_arm``. Default
+            ``None``: the stock equal-arm orbits, which are also what the run falls
+            back to.
+        unequal_arm: Draw the noise with the arm lengths of the orbits, as the fit
+            models it. Default ``False``: equal arms.
+        wdm_psd_method: How the covariance is put on the WDM grid (see
+            :class:`~lisatools.sensitivity.CompositeSensitivityBackend`), the same
+            as in the fit. Default ``None``: the backend's own default.
         verbose: Forwarded to :class:`BaseProcessingStep`.
         do_plots: Forwarded to :class:`BaseProcessingStep`.
     """
@@ -1899,8 +1932,15 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
         nchannels: int = 3,
         verbose: bool = True,
         do_plots: bool = False,
+        orbits=None,
+        unequal_arm: bool = False,
+        wdm_psd_method: Optional[str] = None,
     ):
         self.Tobs = float(Tobs)
+        self.unequal_arm = bool(unequal_arm)
+        self.wdm_psd_method = wdm_psd_method
+        self._noise_orbits = orbits
+        self._span = (float(t_start), int(round(self.Tobs / dt)) * dt)
         self.psd_injection = np.asarray(psd_injection, dtype=float)
         self.galfor_injection = (
             None if galfor_injection is None else np.asarray(galfor_injection, dtype=float)
@@ -1961,11 +2001,23 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
                 f"{type(settings).__name__}. (The composite draw is done in the "
                 "analysis basis; extend here for FD/STFT if needed.)"
             )
+        noise_model = {}
+        if self.wdm_psd_method:
+            noise_model["wdm_psd_method"] = self.wdm_psd_method
+        if self.unequal_arm:
+            # the stream the engine reads its epoch from (as given before ``process``)
+            td = getattr(self, "td_signal", None)
+            start, span = (self._span if td is None
+                           else (float(td.settings.t0), td.settings.N * td.settings.dt))
+            noise_model["instrument_component_cls"] = UnequalArmInstrumentNoise
+            noise_model["instrument_component_kwargs"] = dict(ltts=link_delays_of_span(
+                self._noise_orbits or EqualArmlengthOrbits(), start, span))
         backend = CompositeSensitivityBackend(
             settings,
             tdi_generation=self.tdi_generation,
             galfor_modulation=self.galfor_modulation,
             sgwb_stochastic_fn=self.sgwb_stochastic_fn,
+            **noise_model,
         )
         sensmat = backend(
             "injection",

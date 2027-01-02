@@ -285,7 +285,6 @@ class DataResidualArray:
                     raise ValueError(
                         "When providing evenly spaced f_arr, need to also provide df to avoid numerical issues."
                     )
-                # TODO: fix this up in the docs
                 self._df = df  # np.diff(f_arr)[0].item()
 
                 if f_arr[0] == 0.0:
@@ -437,7 +436,7 @@ class DataResidualArray:
                 :class:`NotImplementedError`.
             inds: Rows of the array to draw. With a list ``ax``: a list of the same length
                 (default all rows); with a single Axes: required, an ``int`` or ``tuple``.
-            char_strain: If ``True``, plot ``f * |arr|`` instead of ``|arr|``. Default ``False``.
+            char_strain: If ``True``, plot ``2 * f * |arr|`` instead of ``|arr|``. Default ``False``.
             **kwargs: Forwarded to ``Axes.loglog``.
 
         Returns:
@@ -483,17 +482,12 @@ class DataResidualArray:
         for i, ax_tmp in zip(inds_list, ax):
             plot_in = np.abs(_data_res_arr[i])
             if char_strain:
-                plot_in *= _f_arr
+                plot_in *= 2.0 * _f_arr
             ax_tmp.loglog(_f_arr, plot_in, **kwargs)
 
         return (fig, ax)
 
     @property
     def char_strain(self) -> np.ndarray:
-        """np.ndarray: Legacy ``sqrt(f) * |data_res_arr|``.
-
-        This reads :attr:`f_arr` (raises for non-WDM data) and applies ``np.abs`` to the
-        wrapped :class:`~lisatools.domains.DomainBase` object rather than its array; use
-        ``data_res_arr.char_strain`` instead.
-        """
-        return np.sqrt(self.f_arr) * np.abs(self.data_res_arr)
+        """np.ndarray: Characteristic strain ``2 * f * |arr|`` of the wrapped signal."""
+        return self.data_res_arr.char_strain

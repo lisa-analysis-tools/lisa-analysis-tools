@@ -44,6 +44,7 @@ import os
 from typing import Callable, Optional, Sequence
 
 import numpy as np
+from lisatools.utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def infomat_knob(name: str, default):
         >>> infomat_knob("SIGHET_INFOMAT_UNSET_EXAMPLE", 4096)
         4096
     """
-    raw = os.environ.get(name, "").strip()
+    raw = read_env(name, "").strip()
     if raw == "":
         return default
     if isinstance(default, bool):

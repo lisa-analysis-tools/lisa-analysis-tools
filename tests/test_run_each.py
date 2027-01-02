@@ -1,4 +1,4 @@
-"""The tiers of tests/run_each.py."""
+"""The tiers and the parts of tests/run_each.py."""
 
 import pathlib
 import subprocess
@@ -25,9 +25,15 @@ class TiersTest(unittest.TestCase):
     def test_the_named_files_exist(self):
         sys.path.insert(0, str(HERE))
         self.addCleanup(sys.path.remove, str(HERE))
-        from run_each import CLUSTER
+        from run_each import CLUSTER, EMRI_FILES, LONG
 
-        self.assertEqual(CLUSTER - {p.name for p in HERE.glob("test_*.py")}, set())
+        there = {p.name for p in HERE.glob("**/test_*.py")}
+        self.assertEqual((CLUSTER | EMRI_FILES | set(LONG)) - there, set())
+
+    def test_the_parts_together_are_all_files(self):
+        parts = [listed("--part", name) for name in ("emri", "1/3", "2/3", "3/3")]
+        self.assertEqual(sum(map(len, parts)), len(listed()))
+        self.assertEqual(set().union(*parts), listed())
 
 
 if __name__ == "__main__":

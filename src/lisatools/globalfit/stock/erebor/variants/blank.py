@@ -7,17 +7,17 @@ or drive the fit as a generator with ``fit.sample()``.
 
 Usage::
 
-    from eryn.prior import uniform_dist
+    from eryn.priors import UniformDistribution
     from lisatools.globalfit.stock import erebor
 
-    fit = erebor.blank(nwalkers=4, ntemps=2)
+    fit = erebor.blank(nwalkers=4, ntemps=1)
 
     def my_move(model, state):
         aca = model.analysis_container_arr   # read residual, adjust, write back
         return state, None
 
     fit.add_branch(
-        "line", ndim=2, priors={0: uniform_dist(1e-3, 8e-3), 1: uniform_dist(0, 1)},
+        "line", ndim=2, priors={0: UniformDistribution(1e-3, 8e-3), 1: UniformDistribution(0, 1)},
         moves=[my_move],
     )
     fit.run()   # the added branch is stored by the default storage machinery
@@ -71,7 +71,7 @@ PSD_INJECTION = [15e-12, 3e-15]
 class BlankGeneralSettings(EreborGeneralSettings):
     """General block for the blank fit (small smoke-friendly WDM grid).
 
-    ``Tobs == nf*nt*dt`` exactly (256*256*5 s ~ 3.8 d), 0.3-8 mHz band.
+    ``Tobs == nf*nt*dt`` exactly (256*256*5 s ~ 3.8 d), 0.78-8 mHz band.
 
     Subclass of :class:`~lisatools.globalfit.stock.erebor.fit.EreborGeneralSettings`
     (inherited fields documented there).
@@ -80,8 +80,10 @@ class BlankGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``256``.
         nt: WDM time layers. Default ``256``.
-        min_freq: Data-band floor [Hz]. Default ``3e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``None``: 0.3 mHz, or two wavelet
+            layers above zero if that is higher (0.78 mHz on the default grid). The
+            noise model has no usable value below.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0``.
         window_taper_wavelets: Default ``0``: your data are used as they are.
             Env ``WINDOW_TAPER_WAVELETS``.
@@ -108,35 +110,27 @@ class BlankGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 256
     nt: typing.Optional[int] = 256
-    min_freq: float = 3e-4
-    max_freq: float = 8e-3
+    min_freq: typing.Optional[float] = dataclasses.field(default_factory=env_default("MIN_FREQ", None))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     window_taper_wavelets: int = dataclasses.field(  # > 0 would replace the alpha
-        default_factory=env_default("WINDOW_TAPER_WAVELETS", 0, int)
+        default_factory=env_default("WINDOW_TAPER_WAVELETS", 0)
     )
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
-    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
+    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS"))
     # blank intentionally keeps a REAL engine ladder: simple-API branches
     # (fit.add_branch) have no module sub-states and temper on the engine's
     # eryn ladder, so NTEMPS stays meaningful here (unlike stock variants,
     # where general.ntemps is retired to 1 and branches temper internally).
-    ntemps: int = dataclasses.field(default_factory=env_default("NTEMPS", 2, int))
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_blank/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "blank_fit")
-    )
+    ntemps: int = dataclasses.field(default_factory=env_default("NTEMPS", 2))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_blank/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "blank_fit"))
     source_types: typing.Tuple[str, ...] = ()  # no external source loading
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "synthetic", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE", "synthetic"))
     # Zero-noise data by default (the residual starts at exactly 0);
     # include_noise=True draws a synthetic realization from fixed_psd_params.
-    include_noise: bool = dataclasses.field(
-        default_factory=env_default("INCLUDE_NOISE", False, bool)
-    )
-    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED", 0, int))
+    include_noise: bool = dataclasses.field(default_factory=env_default("INCLUDE_NOISE"))
+    noise_seed: int = dataclasses.field(default_factory=env_default("NOISE_SEED"))
     t_start: float = 0.0
     # Fixed PSD (no psd branch): the sensitivity is built from these levels
     # and the likelihood is the plain residual inner product. Used for the
@@ -174,14 +168,14 @@ class BlankGlobalFit(EreborFit):
     Example:
         .. code-block:: python
 
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
             from lisatools.globalfit.stock import erebor
 
             def nudge(model, state):
                 return state, None
 
-            fit = erebor.blank(nwalkers=4, ntemps=2, include_noise=True)
-            fit.add_branch("line", ndim=1, priors={0: uniform_dist(0.0, 1.0)},
+            fit = erebor.blank(nwalkers=4, ntemps=1, include_noise=True)
+            fit.add_branch("line", ndim=1, priors={0: UniformDistribution(0.0, 1.0)},
                            moves=[nudge])
             for model, state in fit.sample(iterations=3, store=False):
                 print(state.log_like.shape)
@@ -215,14 +209,15 @@ class BlankGlobalFit(EreborFit):
         Returns:
             BlankGlobalFit: ``self``.
         """
-        if not self._branch_names and not self.built:
+        moves = [move for stage in self.recipe.stages for move in stage.moves]
+        if not (self._branch_names or self.built or any(move.adds_branch for move in moves)):
             # Bare canvas: the engine needs at least one branch and the recipe
             # at least one move — inject the hidden no-op pair so the
             # sample() loop can drive everything itself.
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
 
             self.add_branch(
-                "idle", ndim=1, priors={0: uniform_dist(0.0, 1.0)}, moves=[idle_move]
+                "idle", ndim=1, priors={0: UniformDistribution(0.0, 1.0)}, moves=[idle_move]
             )
         return super().build(force=force)
 

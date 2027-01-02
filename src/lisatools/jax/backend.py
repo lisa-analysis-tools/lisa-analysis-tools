@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 
 from gpubackendtools.gpubackendtools import Backend, MissingDependencies
+from gpubackendtools.jax.backend import GBTJaxBackend
 
 from ..cutils import LISAToolsBackend, LISAToolsBackendMethods
 from .configure import configure_jax
@@ -146,3 +147,5 @@ class LISAToolsJaxBackend(Backend, LISAToolsBackend):
     def _check_module_installed(*args, **kwargs):
         """No-op: there is no compiled module to check (jax is checked at construction)."""
         return None
+
+    synchronize = GBTJaxBackend.synchronize  # what the stage timer waits with

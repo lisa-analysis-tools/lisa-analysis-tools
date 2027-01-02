@@ -36,6 +36,8 @@ In these modules, the public names are the ones in `__all__`.
 | `lisatools.globalfit` | `Recipe`, `Stage`, `Move`, `FunctionMove` |
 | `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_move`, `remove_branch`, `list_moves`, `build`, `run` and `sample` of a fit |
 | `lisatools.globalfit.hdfbackend` | `GFHDFBackend`, to read the output of a run |
+| `lisatools.globalfit.api` | the contract for a source or a sampler of your own. `CONTRACT_VERSION` is its version, which is not that of the package |
+| `lisatools.testing` | `check_signal_gen`, `check_branch` and `check_move`, which check a plug-in against the contract |
 
 The first import of `lisatools.globalfit` gives one `ExperimentalWarning`. To silence it, put
 this in front of the import:
@@ -64,6 +66,8 @@ not tested.
 We drop old versions as [SPEC 0](https://scientific-python.org/specs/spec-0000/) of the
 scientific Python projects suggests, and not earlier: a version of Python three years after it
 came out, a version of NumPy after two. This happens in a minor release, never in a patch.
+
+The page [Validation](validation.md) says what has been tested against what.
 
 ## Not covered
 

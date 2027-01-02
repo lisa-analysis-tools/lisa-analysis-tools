@@ -24,6 +24,8 @@ Five guards:
 * COMPOSITION: the driver's ``--print-recipe`` composes each launcher's
   exports into the intended stage list (needs lisatools importable).
 """
+import dataclasses
+import glob
 import importlib.util
 import math
 import os
@@ -32,12 +34,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FLAGSHIP = os.path.join(ROOT, "scripts", "flagship")
 NINE_MO_V9 = os.path.join(ROOT, "scripts", "fstat_proposal", "submit_gf_9mo_v9.sh")
 DRIVER = os.path.join(ROOT, "scripts", "fstat_proposal", "run_combined_staged.py")
+STAGED = os.path.join(ROOT, "src", "lisatools", "globalfit", "staged")     # the code behind it
 
 
 def _load(name, path):
@@ -199,9 +204,87 @@ class NineMonthIdentityTest(unittest.TestCase):
          '    echo "[WARMSTART]       --last-k ${GB_WARM_START_LAST_K} --tobs ${GB_WARM_START_SOURCE_TOBS} --out <dir>/gf_prod_6mo_v9_4gpu_fit.npz"'),
     )
 
+    # Exports of the launched file that the flagship launchers no longer carry: the
+    # feature is gone, or the export only repeats the library default. A block that
+    # belongs to such an export goes with it (REMOVED_BLOCKS: first and last line).
+    REPEATS_A_DEFAULT = (
+        "EMRI_DE_JUMP_MIX", "EMRI_EIGEN_ADAPT_POOL", "EMRI_EIGEN_AXIS_ACC_LOG",
+        "EMRI_EIGEN_AXIS_ACC_TUNE", "EMRI_EIGEN_AXIS_ADAPT", "EMRI_EIGEN_INFO",
+        "EMRI_EIGEN_JUMP_MIX", "EMRI_EIGEN_REFRESH", "EMRI_EIGEN_TEMPER_SIGMAS",
+        "EMRI_LADDER_REANCHOR_NATS", "EMRI_LADDER_TMAX", "EMRI_NTEMPS",
+        "EMRI_NUM_PROP_REPEATS", "GALFOR_EIGEN_INFO", "GALFOR_LOG_SAMPLING",
+        "GALFOR_NUM_PROP_REPEATS", "GB_BAND_UNIT_STRIDE", "GB_CAP_DIVISOR",
+        "GB_CAP_STAGGER", "GB_CHOL_CACHE", "GB_FSTAT_REFIT_EVERY", "GB_INFOMAT_PER_BLOCK",
+        "GB_NUM_REPEAT_PROPOSALS", "GB_PE_RJ_REPLACE", "GB_SEARCH_IN_MODEL",
+        "GB_SEARCH_RJ_REPLACE", "GB_SUBBAND_DIVISOR", "GB_WARM_SELF",
+        "MBH_DE_JUMP_MIX", "MBH_EIGEN_ADAPT_POOL",
+        "MBH_EIGEN_AXIS_ACC_LOG", "MBH_EIGEN_AXIS_ACC_TUNE", "MBH_EIGEN_AXIS_ADAPT",
+        "MBH_EIGEN_INFO", "MBH_EIGEN_JUMP_MIX", "MBH_EIGEN_REFRESH",
+        "MBH_EIGEN_TEMPER_SIGMAS", "MBH_LADDER_REANCHOR_NATS", "MBH_LADDER_TMAX",
+        "MBH_MERGER_TIME_BUFFER", "MBH_NTEMPS", "MBH_NUM_PROP_REPEATS",
+        "MBH_PROPOSAL_FRAME", "PSD_EIGEN_INFO", "PSD_NUM_PROP_REPEATS",
+        "SIGHET_ANCHOR_ENGINE", "SIGHET_INFOMAT_ENGINE", "SIGHET_N_CP", "SOBBH_DE_JUMP_MIX",
+        "SOBBH_EIGEN_ADAPT_POOL", "SOBBH_EIGEN_AXIS_ACC_LOG", "SOBBH_EIGEN_AXIS_ACC_TUNE",
+        "SOBBH_EIGEN_AXIS_ADAPT", "SOBBH_EIGEN_INFO", "SOBBH_EIGEN_JUMP_MIX",
+        "SOBBH_EIGEN_REFRESH", "SOBBH_EIGEN_SCOPE", "SOBBH_EIGEN_TEMPER_SIGMAS",
+        "SOBBH_LADDER_REANCHOR_NATS", "SOBBH_LADDER_TMAX", "SOBBH_M_BAND_HALF_WIDTH",
+        "SOBBH_NTEMPS", "SOBBH_NUM_PROP_REPEATS", "VGB_BAND_LAYERS", "VGB_CHIRP_MASS_BASIS",
+        "VGB_NTEMPS",
+    )
+    #: not exported any more either, but the default is another one now (1e-5 for 1e-3)
+    CHANGED = ("EMRI_EPS",)
+    REMOVED_EXPORTS = (("MIDIT_CHECKPOINT", "MIDIT_CHECKPOINT_MIN_INTERVAL")
+                       + REPEATS_A_DEFAULT + CHANGED)
+    REMOVED_BLOCKS = (('if [ "${MIDIT_CHECKPOINT}" = "1" ]; then', "fi"),)
+
+    @classmethod
+    def _without_removed(cls, text):
+        """``text`` of the launched file without the lines removed since."""
+        gone = tuple(f"export {k}=" for k in cls.REMOVED_EXPORTS)
+        out, end = [], None
+        for line in text.split("\n"):
+            if end is not None:
+                end = None if line == end else end
+                continue
+            end = dict(cls.REMOVED_BLOCKS).get(line)
+            if end is None and not line.startswith(gone):
+                out.append(line)
+        return "\n".join(out)
+
     def setUp(self):
-        self.old = open(NINE_MO_V9).read()
+        self.old = self._without_removed(open(NINE_MO_V9).read())
         self.new = _text("9mo")
+
+    def test_the_removed_lines_are_gone_from_every_flagship_launcher(self):
+        launched = open(NINE_MO_V9).read()
+        for knob in self.REMOVED_EXPORTS:
+            self.assertRegex(launched, rf"(?m)^export {knob}=", knob)
+            for name in ORDER:
+                self.assertNotRegex(_text(name), rf"(?m)^export {knob}=", f"{name}: {knob}")
+
+    def test_a_removed_export_only_repeated_a_default(self):
+        """The launched values in the environment give the same settings as no environment."""
+        if not _lisatools_importable():
+            self.skipTest("needs the stock global fits")
+        from lisatools.globalfit.stock import erebor
+
+        launched = _exports(NINE_MO_V9)
+        gone = {k: launched[k] for k in self.REPEATS_A_DEFAULT}
+        clean = {k: v for k, v in os.environ.items() if k not in gone}
+
+        def settings(env):
+            with mock.patch.dict(os.environ, env, clear=True), warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)   # EIGEN_INFO=fisher
+                fit = erebor.get_stock("all_sources")
+            blocks = {"general": fit.general, **fit.branches}
+            return {f"{name}.{field.name}": repr(getattr(block, field.name))
+                    for name, block in blocks.items() for field in dataclasses.fields(block)
+                    if isinstance(getattr(block, field.name),
+                                  (bool, int, float, str, list, tuple, dict, type(None)))}
+
+        self.assertEqual(settings({**clean, **gone}), settings(clean))
+        # and the comparison does notice a value that is not the default
+        self.assertNotEqual(settings({**clean, "GB_CAP_DIVISOR": "8"}), settings(clean))
 
     def test_every_line_bash_executes_is_identical(self):
         a, b = executable_lines(self.old), executable_lines(self.new)
@@ -217,7 +300,9 @@ class NineMonthIdentityTest(unittest.TestCase):
                          "the allowlist carries a pair that no longer differs")
 
     def test_the_resolved_exports_are_identical(self):
-        self.assertEqual(_exports(NINE_MO_V9), _exports(_path("9mo")))
+        old = {k: v for k, v in _exports(NINE_MO_V9).items()
+               if k not in self.REMOVED_EXPORTS}
+        self.assertEqual(old, _exports(_path("9mo")))
 
     def test_the_export_line_forms_are_identical(self):
         # ${K:-v} vs ${K-v} vs a hard pin decides what the launch line can reach
@@ -425,7 +510,8 @@ class PerRunValuesTest(unittest.TestCase):
                 e = self.ex[name]
                 want = ",".join(str(i) for i in sorted(tc) if tc[i] < run.days + 14)
                 self.assertEqual(e["MBHB_IDS"], want)
-                self.assertEqual(e["MBH_MERGER_TIME_BUFFER"], str(14 * 86400))
+                # the same two weeks in the fit are the library default
+                self.assertNotIn("MBH_MERGER_TIME_BUFFER", e)
                 self.assertEqual(e["EMRI_IDS"], "0,1,2,3,4,5,6,7")
                 self.assertEqual(e["SOBHB_IDS"], "0,1,2,3,4,5")
                 self.assertEqual(e["SOURCE_TYPES"], "COMBINED,GB,VGB,MBHB,EMRI,SOBHB")
@@ -627,7 +713,7 @@ class NoParentTest(unittest.TestCase):
             self.assertAlmostEqual(p[1], self.GALFOR_BASE_FK)
 
     def test_the_driver_reads_the_overlay_knobs(self):
-        src = open(DRIVER).read()
+        src = "".join(open(path).read() for path in glob.glob(os.path.join(STAGED, "*.py")))
         for knob in ("STAGE_FORCE_NOISE_SEARCH", "STAGE_SKIP_NOISE_VGB", "GB_SEARCH_{N}_NOISE_MODE",
                      "SOURCE_SEARCH_POSITION", "GB_SEARCH_SEED_ITERS"):
             self.assertIn(knob, src, knob)
@@ -687,14 +773,9 @@ class EveryOtherKnobIsTheNineMonthsTest(unittest.TestCase):
                 self.assertEqual(same, [], f"{name}: declared deltas that do not differ: {same}")
 
     def test_the_v930_production_defaults_hold_everywhere(self):
-        line = {"MIDIT_CHECKPOINT": "0", "MBH_NTEMPS": "8", "EMRI_NTEMPS": "12",
-                "EMRI_TRAJ_WORKERS": "8", "MBH_WINDOW_DECIMATE": "2",
-                "SOBBH_EIGEN_INFO": "gram", "EMRI_EIGEN_INFO": "gram", "MBH_EIGEN_INFO": "gram",
-                "PSD_EIGEN_INFO": "fisher", "GALFOR_EIGEN_INFO": "fisher",
+        line = {"EMRI_TRAJ_WORKERS": "8", "MBH_WINDOW_DECIMATE": "2",
                 "SOBBH_CHECK_LL": "0", "MBH_CHECK_LL": "0", "EMRI_CHECK_LL": "0",
-                "GF_PERSIST_STAGE_START": "1", "GB_LADDER_HOT_RATIO": "1.35",
-                "GB_LADDER_HOT_FROM": "10", "GB_LADDER_PIN_LAST": "0",
-                "MBH_EIGEN_REFRESH": "10", "EMRI_EIGEN_REFRESH": "10",
+                "GF_PERSIST_STAGE_START": "1",
                 "GB_SEARCH_STAGES": "1,2", "GB_SEARCH_1_SOURCE_EVERY": "1",
                 "GB_SEARCH_2_SOURCE_EVERY": "1", "GB_SEARCH_2_NOISE_MODE": "cycle_end",
                 "GB_SEARCH_2_RESET_VALVES": "1", "STAGE_REPLICA_PE": "0", "GALFOR_RATCHET": "0",
@@ -707,34 +788,16 @@ class EveryOtherKnobIsTheNineMonthsTest(unittest.TestCase):
                 "MBH_SKY_MOVE_BOTH_WEIGHT": "0.02", "MBH_SKY_MOVE_LAT_WEIGHT": "0.04",
                 "MBH_SKY_MOVE_LONG_WEIGHT": "0.02",
                 # 2026-10-13: the eigen jump mixture (10 % of the draws at 3 sigma)
-                "EMRI_EIGEN_JUMP_MIX": "0.1", "EMRI_EIGEN_JUMP_FACTOR": "3.0",
-                "MBH_EIGEN_JUMP_MIX": "0.1", "MBH_EIGEN_JUMP_FACTOR": "3.0",
-                "SOBBH_EIGEN_JUMP_MIX": "0.1", "SOBBH_EIGEN_JUMP_FACTOR": "3.0",
-                # 2026-10-14: per-axis step-scale adaptation of the source eigen tables
-                "EMRI_EIGEN_AXIS_ADAPT": "1", "MBH_EIGEN_AXIS_ADAPT": "1",
-                "SOBBH_EIGEN_AXIS_ADAPT": "1",
+                "EMRI_EIGEN_JUMP_FACTOR": "3.0",
+                "MBH_EIGEN_JUMP_FACTOR": "3.0",
+                "SOBBH_EIGEN_JUMP_FACTOR": "3.0",
                 # 2026-10-15: pooled / tempered / factor-capped adaptation
-                "EMRI_EIGEN_ADAPT_POOL": "1", "MBH_EIGEN_ADAPT_POOL": "1",
-                "SOBBH_EIGEN_ADAPT_POOL": "1",
-                "EMRI_EIGEN_TEMPER_SIGMAS": "1", "MBH_EIGEN_TEMPER_SIGMAS": "1",
-                "SOBBH_EIGEN_TEMPER_SIGMAS": "1",
                 "EMRI_EIGEN_ADAPT_MAX_FACTOR": "100", "MBH_EIGEN_ADAPT_MAX_FACTOR": "100",
                 "SOBBH_EIGEN_ADAPT_MAX_FACTOR": "100",
                 # 2026-10-18: the EMRI sampling audit (docs/emri-sampling-audit.md)
-                "EMRI_EIGEN_AXIS_ACC_LOG": "1", "MBH_EIGEN_AXIS_ACC_LOG": "1",
-                "SOBBH_EIGEN_AXIS_ACC_LOG": "1", "EMRI_EIGEN_AXIS_ACC_TUNE": "1",
                 "EMRI_EIGEN_AXIS_ACC_MIN": "0.1", "EMRI_EIGEN_AXIS_ACC_MAX": "0.5",
-                "EMRI_EIGEN_AXIS_ACC_FACTOR": "2", "EMRI_DE_JUMP_MIX": "0.2",
-                "EMRI_DE_JUMP_MODE_FRAC": "0.5", "EMRI_LADDER_REANCHOR_NATS": "100",
-                # 2026-10-18 (Mike, "do this for the other sources"): the
-                # controller on for MBH / SOBBH, the jump at 0.1 / 0.2, the
-                # SOBBH guard 20 -> 60
-                "MBH_EIGEN_AXIS_ACC_TUNE": "1", "SOBBH_EIGEN_AXIS_ACC_TUNE": "1",
-                "MBH_DE_JUMP_MIX": "0.1", "SOBBH_DE_JUMP_MIX": "0.2",
-                "SOBBH_LADDER_REANCHOR_NATS": "60",
-                # 2026-10-19 (Mike, "move in the LISA reference frame"): the MBH
-                # inner moves propose in the LISA frame
-                "MBH_PROPOSAL_FRAME": "lisa",
+                "EMRI_EIGEN_AXIS_ACC_FACTOR": "2",
+                "EMRI_DE_JUMP_MODE_FRAC": "0.5",
                 "GALFOR_FK_PRIOR": "0.8e-3,1e-2", "GALFOR_F1_PRIOR": "1e-4,1e-2",
                 "GALFOR_F2_PRIOR": "0.8e-3,1e-2", "NWALKERS": "4", "GB_NTEMPS": "24",
                 "MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM": "1", "UNEQUAL_ARM": "1"}
@@ -816,10 +879,38 @@ class LevelsTest(unittest.TestCase):
         for name in ORDER:
             src = _text(name)
             with self.subTest(run=name):
-                for knob, want in (("MIDIT_CHECKPOINT", "0"), ("MBH_NTEMPS", "8"),
-                                   ("NWALKERS", "4"), ("GB_SEARCH_STAGES", "1,2"),
+                for knob, want in (("NWALKERS", "4"), ("GB_SEARCH_STAGES", "1,2"),
                                    ("FSTAT_STAGEB_NSKY_MAX", "512")):
                     self.assertRegex(src, rf"(?m)^export {knob}=\$\{{{knob}:-{re.escape(want)}\}}")
+
+
+class NoiseSettingsCheckTest(unittest.TestCase):
+    """A run without a parent checks that the code reads its three noise settings.
+
+    It looks for their names in the text of the code, so it can refuse every run when only the
+    place of the code has changed.
+    """
+
+    @staticmethod
+    def _check(text):
+        start = text.index("# ---- PREFLIGHT: the knobs above must actually be CONSUMED")
+        return text[start:text.index("unset _DRIVER _k", start)]
+
+    def _run(self, check):
+        return subprocess.run(["bash", "-c", check], cwd=ROOT, capture_output=True, text=True)
+
+    def test_it_lets_a_run_start(self):
+        self.assertTrue(NO_PARENT)
+        for name in NO_PARENT:
+            with self.subTest(run=name):
+                out = self._run(self._check(_text(name)))
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_it_refuses_a_setting_that_nothing_reads(self):
+        check = self._check(_text(NO_PARENT[0])).replace("STAGE_SKIP_NOISE_VGB", "STAGE_SKIP_NOISE_VGBX")
+        out = self._run(check)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("STAGE_SKIP_NOISE_VGBX is not read", out.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -829,6 +920,38 @@ def _lisatools_importable():
         return True
     except Exception:
         return False
+
+
+@unittest.skipUnless(_lisatools_importable(), "lisatools (the driver's imports) not importable")
+class GBCheckTest(unittest.TestCase):
+    """The check of the galactic-binary settings, which every launcher makes before it starts a run.
+
+    It looks for functions by name, and for words in the text of the moves. So it can refuse every
+    run when only the place of the code has changed.
+    """
+
+    @staticmethod
+    def _check(name):
+        text = _text(name).split("# ---- V9 FEATURE PREFLIGHT", 1)[1]
+        return text.split("python - <<'PYEOF' || exit 2\n", 1)[1].split("\nPYEOF\n", 1)[0]
+
+    def _run(self, **changed):
+        env = {k: v for k, v in _exports(_path("9mo")).items() if k.startswith("GB_")}
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GB_")}, **env, **changed}
+        return subprocess.run([sys.executable, "-W", "ignore", "-c", self._check("9mo")], cwd=ROOT,
+                              env=env, capture_output=True, text=True, timeout=600)
+
+    def test_it_is_the_same_in_every_launcher(self):
+        self.assertEqual(len({self._check(name) for name in ORDER}), 1)
+
+    def test_it_lets_a_run_start(self):
+        out = self._run()
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr[-3000:])
+
+    def test_it_refuses_a_setting_that_does_not_arrive(self):
+        out = self._run(GB_INMODEL_GROUP_SCALE="")
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr[-3000:])
+        self.assertIn("INMODEL_GROUP_SCALE", out.stdout)
 
 
 @unittest.skipUnless(_lisatools_importable(), "lisatools (the driver's imports) not importable")

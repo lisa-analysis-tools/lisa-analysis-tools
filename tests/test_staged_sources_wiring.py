@@ -36,10 +36,10 @@ STAGE_ENVS = ("GB_ONLY", "STAGE_SKIP_NOISE", "STAGE_SKIP_SOURCE_SEARCH",
               "STAGE_NOISE_ONLY",
               "STAGE_NOISE_VGB_PE", "COMBINED_SMOKE", "TOBS_TARGET",
               "GB_WARM_START_COMPONENTS", "REMOVE_BRANCHES",
-              # 2026-09-16: =1 adds vgb_ridge_gibbs to the gb_search / PE
-              # stage move lists, so every exact stage-list assertion below
-              # needs it CLEARED rather than inherited from the ambient env
-              # (VGBChirpRidgeWiringTest covers the =1 composition).
+              # adds vgb_ridge_gibbs to the gb_search / PE stage move lists
+              # (the default), so every exact stage-list assertion below needs
+              # it CLEARED rather than inherited from the ambient env
+              # (VGBChirpRidgeWiringTest covers both values).
               "VGB_CHIRP_MASS_BASIS",
               # 2026-09-24: shapes the stage LIST itself, so an ambient
               # value would silently change every exact-list assertion here.
@@ -317,7 +317,8 @@ class RemoveBranchesWiringTest(unittest.TestCase):
         stages = self._stages(fit)
         self.assertEqual(
             stages["full_pe"],
-            ["psd_pe", "sobbh_pe", "mbh_pe", "emri_pe", "vgb_pe"])
+            ["psd_pe", "sobbh_pe", "mbh_pe", "emri_pe", "vgb_pe",
+             "vgb_ridge_gibbs"])
         # no galfor / gb move anywhere
         for name, names in stages.items():
             for mv in names:
@@ -379,14 +380,15 @@ class RemoveBranchesWiringTest(unittest.TestCase):
 
 
 class VGBChirpRidgeWiringTest(unittest.TestCase):
-    """VGB_CHIRP_MASS_BASIS=1 adds ``vgb_ridge_gibbs`` to the stage lists.
+    """VGB_CHIRP_MASS_BASIS (default 1) adds ``vgb_ridge_gibbs`` to the stage lists.
 
     User ruling 2026-09-16 ("VGBs get the ridge-gibbs fiber move too"). The
     move is registered by ``recipe.build_vgb_moves`` ONLY when the vgb basis
     carries dist/Mc/fdot_astro_ratio, so the stage must request it only
     under the 6-column chirp basis -- requesting an unregistered stock name
-    raises at ``Move.setup``. These assertions pin BOTH directions, since
-    the 5-column default is what every other production script still runs.
+    raises at ``Move.setup``. These assertions pin BOTH directions: the
+    6-column basis is the default, and ``VGB_CHIRP_MASS_BASIS=0`` is what a
+    store written on the 5-column basis needs.
     """
 
     def setUp(self):
@@ -404,10 +406,16 @@ class VGBChirpRidgeWiringTest(unittest.TestCase):
         return {st.name: [m.name for m in st.moves]
                 for st in fit.recipe.stages}
 
-    def test_absent_on_the_five_column_default(self):
+    def test_absent_on_the_five_column_basis(self):
+        os.environ["VGB_CHIRP_MASS_BASIS"] = "0"
         stages = self._stages(_build_fit())
         for name, names in stages.items():
             self.assertNotIn("vgb_ridge_gibbs", names, f"{name}: {names}")
+
+    def test_the_default_is_the_chirp_basis(self):
+        default = self._stages(_build_fit())
+        os.environ["VGB_CHIRP_MASS_BASIS"] = "1"
+        self.assertEqual(default, self._stages(_build_fit()))
 
     def test_present_in_gb_search_and_full_pe_under_the_chirp_basis(self):
         os.environ["VGB_CHIRP_MASS_BASIS"] = "1"
@@ -518,7 +526,7 @@ class WarmPeOverridesTest(unittest.TestCase):
         self.assertFalse(d["phase_maximize"])
         self.assertTrue(d["run_swaps"])
         self.assertFalse(d["leaf_cap_update"])
-        self.assertEqual(d["temper_every_proposes"], 3)  # PE budget default
+        self.assertEqual(d["temper_every_proposes"], 1)  # the default: every propose
         os.environ["GB_TEMPER_EVERY_PROPOSES"] = "5"
         self.assertEqual(warm_pe_move_overrides()["temper_every_proposes"], 5)
 

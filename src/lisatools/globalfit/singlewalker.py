@@ -9,232 +9,40 @@ gives back a new state. There are no temperatures, no stages and no MPI. The dat
 GPU, the store and the loop are those of :class:`BlankGlobalFit
 <lisatools.globalfit.stock.erebor.variants.blank.BlankGlobalFit>`.
 
-A block is any object with
-
-* ``name``, a text;
-* ``role``, ``"signal"`` or ``"noise"``. A noise block gives a noise matrix, and may give a signal
-  as well;
-* ``initial_sample(residual, noise, *, rng)``, the first state;
-* ``sample(residual, noise, current, *, rng)``, the next state;
-* ``state_from_parameters(parameters, reference)``, the same state without sampling, from the
-  parameters and the grid of the signal ``reference`` alone. The fit calls it when it goes on from
-  its store.
-
-States are :class:`BlockState` objects. ``residual`` is the data minus the signals of the other
-blocks, a :class:`~lisatools.domains.WDMSignal` on the device of the run. ``noise`` is a
-:class:`~lisatools.sensitivity.SensitivityMatrix`, the variance of the wavelet coefficients: for a
-signal block the sum over all noise blocks, for a noise block the sum over the others, and ``None``
-if there is none yet. All three objects are copies, which a block may change.
-
-This is the interface of enchilada (https://github.com/nsgs-analysis-center/enchilada) by Aaron
-Johnson. A block written for it runs here unchanged when that package is installed. The fit
-recognizes it by the names of the arguments, and hands it the classes of enchilada, in host memory.
+What a block is, and what it gets and gives: :mod:`lisatools.globalfit.blocks`. That is the
+interface of enchilada (https://github.com/nsgs-analysis-center/enchilada) by Aaron Johnson. A block
+written for it runs here unchanged when that package is installed.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import os
 import typing
 from copy import deepcopy
 
 import numpy as np
 
-from ..domains import DomainBase, WDMSignal
-from ..sensitivity import SensitivityMatrix, SensitivityMatrixBase
+from ..domains import WDMSignal
+from ..sensitivity import SensitivityMatrix
 from ..utils.utility import asnumpy
+from .blocks import (
+    STOCK_BRANCHES,
+    BlockState,
+    Columns,
+    EnchiladaBlock,
+    StartValue,
+    as_block,
+    checked_state,
+    new_matrix,
+    new_signal,
+)
 from .stock.base import env_default
 from .stock.erebor.injections import UserDataProcessor
 from .stock.erebor.variants.blank import BlankGeneralSettings, BlankGlobalFit
 from .store import open_store
 
 __all__ = ["BlockState", "EnchiladaOrchestrator", "SingleWalkerTestGlobalFit"]
-
-ROLES = ("signal", "noise")
-
-#: The engine and the store treat these branches in a way of their own.
-STOCK_BRANCHES = ("gb", "vgb", "mbh", "emri", "sobbh", "psd", "galfor", "sgwb", "idle")
-
-
-@dataclasses.dataclass
-class BlockState:
-    """What a block gives back.
-
-    Args:
-        parameters: The parameters of the block: numbers or arrays, with the same names and shapes
-            every time. They go into the store.
-        template: The signal of the block, on the grid of the data that it got (or in the time or
-            frequency domain, for the same stretch of data). ``None``: no signal.
-        noise: The noise matrix of the block, on that grid: its own part alone. Only for a block
-            with the role ``"noise"``, which has to give one.
-    """
-
-    parameters: typing.Dict[str, typing.Any] = dataclasses.field(default_factory=dict)
-    template: typing.Optional[DomainBase] = None
-    noise: typing.Optional[SensitivityMatrixBase] = None
-    #: What a block of enchilada returned; it gets this back at its next step.
-    _original: typing.Any = dataclasses.field(default=None, repr=False)
-
-    def copy(self) -> "BlockState":
-        """An independent copy."""
-        return BlockState(
-            deepcopy(self.parameters),
-            None if self.template is None else _signal(self.template.arr, self.template.settings),
-            None if self.noise is None else _matrix(self.noise.sens_mat, self.noise.basis_settings),
-            deepcopy(self._original))
-
-
-def _signal(array, settings) -> WDMSignal:
-    return WDMSignal(array.copy(), settings)
-
-
-def _matrix(array, settings) -> SensitivityMatrix:
-    return SensitivityMatrix(settings, array.copy())
-
-
-# ----------------------------------------------------------------------
-# Parameters as one row of numbers
-# ----------------------------------------------------------------------
-
-
-class _Columns:
-    """Turns the parameters of a block into a row of the store, and back."""
-
-    TYPES = {"b": bool, "i": int, "u": np.uint64}
-
-    def __init__(self, parameters):
-        self.shapes = self._shapes(parameters)
-        self.names = []
-        for key, (shape, kind) in self.shapes.items():
-            for index in np.ndindex(shape):
-                name = f"{key}[{','.join(map(str, index))}]" if shape else key
-                self.names += [f"{name}.real", f"{name}.imag"] if kind == "c" else [name]
-
-    @staticmethod
-    def _shapes(parameters):
-        arrays = {key: np.asarray(value) for key, value in parameters.items()}
-        for key, value in arrays.items():
-            if not isinstance(key, str) or value.dtype.kind not in "biufc":
-                raise TypeError(f"the parameter {key!r} must have a text as its name and numbers "
-                                "as its value")
-        return {key: (value.shape, value.dtype.kind) for key, value in arrays.items()}
-
-    def row(self, parameters) -> np.ndarray:
-        found = self._shapes(parameters)
-        if found != self.shapes:
-            raise ValueError("the parameters changed their names, shapes or types: from "
-                             f"{self.shapes} to {found}")
-        parts = [np.zeros(0)]
-        for value in map(np.asarray, parameters.values()):
-            if value.dtype.kind == "c":
-                value = np.stack([value.real, value.imag], -1)
-            parts.append(value)
-        return np.concatenate([np.ravel(part).astype(float) for part in parts])
-
-    def parameters(self, row) -> dict:
-        out, start = {}, 0
-        for key, (shape, kind) in self.shapes.items():
-            size = int(np.prod(shape))
-            if kind == "c":
-                value = row[start:start + 2 * size:2] + 1j * row[start + 1:start + 2 * size:2]
-                start += 2 * size
-            else:
-                value = row[start:start + size].astype(self.TYPES.get(kind, float))
-                start += size
-            out[key] = value.reshape(shape)[()]
-        return out
-
-
-class _Start:
-    """Takes the place of a prior, which stays in the block: starts the branch at one value."""
-
-    def __init__(self, value):
-        self.value = value
-
-    def rvs(self, size=1):
-        return np.full(size, self.value)
-
-    def logpdf(self, x):
-        return np.zeros(len(x))
-
-
-# ----------------------------------------------------------------------
-# Blocks written for enchilada
-# ----------------------------------------------------------------------
-
-
-class _EnchiladaBlock:
-    """Gives a block written for enchilada the interface of this module.
-
-    The two packages have the same wavelet coefficients, and the covariance of the one is the noise
-    matrix of the other: the variance of a coefficient. So this only renames, and it moves data to
-    the grid that the block asked for with enchilada's own ``transform``.
-    """
-
-    def __init__(self, block, data_domain, channels, tdi_generation):
-        import enchilada
-
-        self.block, self.name, self.role = block, block.name, block.role
-        self.data_domain, self.channels = data_domain or "time", tuple(channels)
-        self.tdi_generation = tdi_generation
-        self.package = enchilada
-
-    def initial_sample(self, residual, noise, *, rng):
-        data, covariance = self._inputs(residual, noise)
-        return self._state(residual, data, self.block.initial_sample(
-            conditional_residual=data, covariance=covariance, rng=rng))
-
-    def sample(self, residual, noise, current, *, rng):
-        data, covariance = self._inputs(residual, noise)
-        return self._state(residual, data, self.block.sample(
-            conditional_residual=data, covariance=covariance,
-            current_block_state=current._original, rng=rng))
-
-    def state_from_parameters(self, parameters, reference):
-        data, _ = self._inputs(reference, None)
-        return self._state(reference, data, self.block.state_from_parameters(parameters, data))
-
-    def _inputs(self, signal, noise):
-        """A signal and a noise matrix of the fit as ``L1Data`` and ``Covariance``."""
-        settings = signal.settings
-        if len(self.channels) != len(signal.arr):
-            raise ValueError(f"block {self.name!r} was written for enchilada, which needs a name "
-                             f"for each of the {len(signal.arr)} channels: channels=(...).")
-        if signal.arr.shape[1:] != (settings.Nf, settings.Nt):
-            raise ValueError(f"block {self.name!r} was written for enchilada and needs the whole "
-                             "grid. Leave out min_freq, max_freq and edge_crop_wavelets.")
-        data = self.package.L1Data(
-            dict(zip(self.channels, asnumpy(signal.arr))), channel_names=self.channels,
-            sample_rate_hz=1.0 / settings.data_dt, start_time_gps=float(settings.t0),
-            data_domain="wdm", tdi_generation=self.tdi_generation,
-            physical_observable="fractional_frequency")
-        if noise is not None:
-            noise = self.package.Covariance(
-                asnumpy(noise.sens_mat), channel_names=self.channels, grid=data.grid)
-            noise = self.package.transform(noise, self.data_domain)
-        return self.package.transform(data, self.data_domain), noise
-
-    def _state(self, reference, data, returned):
-        """Their ``BlockState`` as ours."""
-        if not isinstance(returned, self.package.BlockState):
-            raise TypeError(f"expected a BlockState of enchilada, got a {type(returned).__name__}")
-        settings, xp = reference.settings, reference.xp
-        to_wdm = dict(target_domain="wdm", num_frequency_divisions=settings.Nf)
-        template, noise = None, returned.covariance
-        if returned.template is not None:
-            data.block_state(returned.template)     # their check of the grid
-            moved = self.package.transform(returned, reference_data=data, **to_wdm).template
-            moved = np.stack([moved[channel] for channel in self.channels])
-            template = WDMSignal(xp.asarray(moved), settings)
-        if noise is not None:
-            if not isinstance(noise, self.package.Covariance):
-                raise NotImplementedError("noise that correlates neighbouring pixels "
-                                          f"({type(noise).__name__}) does not fit a noise matrix")
-            noise.check_compatible(data)
-            moved = self.package.transform(noise, **to_wdm).blocks
-            noise = SensitivityMatrix(settings, xp.asarray(moved))
-        return BlockState(returned.parameters, template, noise, returned)
 
 
 # ----------------------------------------------------------------------
@@ -256,8 +64,7 @@ class SingleWalkerSettings(BlankGeneralSettings):
     make_diagnostic_plots: bool = False
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_single_walker/"))
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "single_walker_fit"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "single_walker_fit"))
 
 
 class SingleWalkerTestGlobalFit(BlankGlobalFit):
@@ -267,7 +74,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
     chain has reached the right place. For results, use a fit with several walkers
     (:mod:`lisatools.globalfit.stock.erebor`).
 
-    What a block is: :mod:`lisatools.globalfit.singlewalker`.
+    What a block is: :mod:`lisatools.globalfit.blocks`.
 
     Args:
         data: The data in the time domain, ``(channels, samples)``, NumPy or CuPy. The number of
@@ -337,7 +144,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         signal block gets the noise only if a noise block came before it.
 
         Args:
-            block: See :mod:`lisatools.globalfit.singlewalker`.
+            block: See :mod:`lisatools.globalfit.blocks`.
             fixed: Keep the first state, for example that of a known signal.
             data_domain: Only for a block written for enchilada: the domain of its data, ``"time"``
                 (default), ``"frequency"`` or ``"wdm"``.
@@ -347,25 +154,12 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         """
         if self._runner is not None:
             raise RuntimeError("Add blocks before the fit starts, or call reset_build() first.")
-        name, role = getattr(block, "name", None), getattr(block, "role", None)
-        if not isinstance(name, str) or not name:
-            raise ValueError(f"A block needs a name, a text; this one has {name!r}.")
+        nchannels = 3 if self._data is None else len(self._data)
+        block = as_block(block, nchannels=nchannels, data_domain=data_domain,
+                         channels=self.channels, tdi_gen=self.general.tdi_gen)
+        name = block.name
         if self._branch(name) in map(self._branch, self._blocks):
             raise ValueError(f"There is a block {name!r} already.")
-        if role not in ROLES:
-            raise ValueError(f"The role of block {name!r} must be 'signal' or 'noise'; it is "
-                             f"{role!r}.")
-        for method in ("initial_sample", "sample", "state_from_parameters"):
-            if not callable(getattr(block, method, None)):
-                raise TypeError(f"Block {name!r} has no method {method}().")
-        if "conditional_residual" in inspect.signature(block.sample).parameters:
-            nchannels = 3 if self._data is None else len(self._data)
-            channels = self.channels or ("XYZ" if nchannels == 3 else "AET"[:nchannels])
-            tdi_generation = {1: "1.5"}.get(self.general.tdi_gen, "2.0")
-            block = _EnchiladaBlock(block, data_domain, channels, tdi_generation)
-        elif data_domain is not None:
-            raise TypeError(f"data_domain is for blocks written for enchilada. Block {name!r} gets "
-                            "a WDMSignal, which has a method transform().")
         self._blocks[name] = block
         if fixed:
             self._fixed.add(name)
@@ -401,6 +195,9 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         general = self.build_general()
         self._grid = general.domain_settings
         self._observed = general.input_data_residual_array.arr
+        for block in self._blocks.values():
+            if isinstance(block, EnchiladaBlock):
+                block.start_time = general.data_t0
         self._stock_noise = None
         if self.uses_stock_noise:
             self._stock_noise = general.sensitivity_backend("fixed", **general.fixed_psd_kwargs)
@@ -413,7 +210,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         for name in self._blocks:
             self._visit(name, "initial_sample")
         for name, state in self._states.items():
-            columns = _Columns(state.parameters)
+            columns = Columns(state.parameters)
             if name in self._columns and self._columns[name].shapes != columns.shapes:
                 raise ValueError(f"Block {name!r} has other parameters than at the last start.")
             self._columns[name] = columns
@@ -457,12 +254,12 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         branch = self._branch(name)
         self.add_branch(
             branch, ndim=len(start), signal_gen=template, moves=[],
-            priors=ProbDistContainer(dict(zip(columns.names, map(_Start, start)))))
+            priors=ProbDistContainer(dict(zip(columns.names, map(StartValue, start)))))
         self._info_branches.remove(branch)  # it needs no move of its own: "blocks" moves them all
 
     def _from_row(self, name, row) -> BlockState:
         returned = self._blocks[name].state_from_parameters(
-            self._columns[name].parameters(row), _signal(self._observed, self._grid))
+            self._columns[name].parameters(row), new_signal(self._observed, self._grid))
         return self._checked(name, "state_from_parameters", returned)
 
     def _go_on(self, state, stored):
@@ -512,45 +309,9 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
             containers.reset_linear_psd_arr()
 
     def _checked(self, name, method, returned) -> BlockState:
-        """A copy of what a block returned, on the grid of the run.
-
-        Raises:
-            TypeError: It is not a state.
-            ValueError: It does not fit the role, the grid or the parameters of the block, or has
-                numbers that are not finite.
-        """
-        what = f"{name}.{method}()"
-        if not isinstance(returned, BlockState):
-            raise TypeError(f"{what} must return a BlockState, not a {type(returned).__name__}.")
-        role = self._blocks[name].role
-        if (returned.noise is None) != (role == "signal"):
-            raise ValueError(f"{what} returned {'no' if returned.noise is None else 'a'} noise "
-                             f"matrix, but the role of the block is {role!r}.")
-        template, noise = returned.template, returned.noise
-        if template is not None:
-            if template.settings != self._grid:
-                template = template.transform(self._grid)
-            if template.arr.shape != self._observed.shape:
-                raise ValueError(f"{what} returned a signal of the shape {template.arr.shape}; "
-                                 f"the data have {self._observed.shape}.")
-        if noise is not None:
-            nchannels = len(self._observed)
-            wanted = (nchannels, *self._observed.shape)
-            if noise.sens_mat.shape != wanted or noise.basis_settings != self._grid:
-                raise ValueError(f"{what} returned a noise matrix of the shape "
-                                 f"{noise.sens_mat.shape}; the data need {wanted}, on their grid.")
-        for part, array in (("signal", None if template is None else template.arr),
-                            ("noise matrix", None if noise is None else noise.sens_mat)):
-            if array is not None and not bool(self._grid.xp.isfinite(array).all()):
-                raise ValueError(f"{what} returned a {part} with numbers that are not finite.")
-        try:
-            if name in self._columns:
-                self._columns[name].row(returned.parameters)
-            else:
-                _Columns(returned.parameters)
-        except (TypeError, ValueError) as exc:
-            raise type(exc)(f"{what}: {exc}.") from None
-        return BlockState(returned.parameters, template, noise, returned._original).copy()
+        """A copy of what a block returned, on the grid of the run; see :func:`checked_state`."""
+        return checked_state(returned, f"{name}.{method}()", self._blocks[name].role, self._grid,
+                             len(self._observed), self._columns.get(name))
 
     # -- running ----------------------------------------------------------------
 
@@ -598,7 +359,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         return self._residual(exclude_block_name)
 
     def _residual(self, exclude=None):
-        out = _signal(self._observed, self._grid)
+        out = new_signal(self._observed, self._grid)
         for name, state in self._states.items():
             if name != exclude and state.template is not None:
                 out.arr[:] -= state.template.arr
@@ -608,7 +369,7 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         """The signal of one block; zero if it has none."""
         self._run()
         template = self._states[block_name].template
-        return self._zero() if template is None else _signal(template.arr, self._grid)
+        return self._zero() if template is None else new_signal(template.arr, self._grid)
 
     @property
     def covariance(self) -> SensitivityMatrix:
@@ -618,10 +379,10 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
 
     def _noise(self, exclude=None):
         if self.uses_stock_noise:
-            return _matrix(self._stock_noise.sens_mat, self._grid)
+            return new_matrix(self._stock_noise.sens_mat, self._grid)
         parts = [state.noise for name, state in self._states.items()
                  if name != exclude and state.noise is not None]
-        return _matrix(sum(part.sens_mat for part in parts), self._grid) if parts else None
+        return new_matrix(sum(part.sens_mat for part in parts), self._grid) if parts else None
 
     # -- the names of enchilada -----------------------------------------------------
 

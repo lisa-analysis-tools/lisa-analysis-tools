@@ -1178,10 +1178,10 @@ class KnobTest(unittest.TestCase):
         from lisatools.globalfit.stock.erebor.mbh import MBHSettings
 
         with _clean_env():
-            self.assertEqual(MBHSettings().proposal_frame, "sampling")
-            self.assertIsNone(MBHSettings().proposal_frame_map)
-        with _clean_env(MBH_PROPOSAL_FRAME="lisa"):
             self.assertEqual(MBHSettings().proposal_frame, "lisa")
+            self.assertIsNone(MBHSettings().proposal_frame_map)
+        with _clean_env(MBH_PROPOSAL_FRAME="sampling"):
+            self.assertEqual(MBHSettings().proposal_frame, "sampling")
 
     def test_the_move_resolves_kwarg_then_env_then_sampling(self):
         m = stub_move(None)
@@ -1250,7 +1250,7 @@ class KnobTest(unittest.TestCase):
             from test_mbh_sky_move_wiring import _orbits
 
         with _clean_env(MBH_PROPOSAL_FRAME="lisa"):
-            mbh = sr.SourceMBHSettings()
+            mbh = sr.SourceMBHSettings(de_jump_mix=0.0)      # the hops are the second move
         mbh.initialize_kwargs = {}
         rows = {0: np.r_[np.zeros(10), 5.0 * 86400.0]}
         gsetup = SimpleNamespace(data_t0=0.0, Tobs=30 * 86400.0, orbits=_orbits())

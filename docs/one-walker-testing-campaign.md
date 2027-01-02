@@ -17,7 +17,7 @@ source /shared/home/mlkatz1/envs/gf_env/bin/activate
 cd /shared/home/mlkatz1/lisa-analysis-tools && git checkout dev && git pull --ff-only
 
 export I_MPI_HYDRA_BOOTSTRAP=slurm I_MPI_FABRICS=shm:ofi FI_PROVIDER=tcp   # hydra + tcp fabric, the launcher that works here
-export DATA_MODE=synthetic NUM_ITERATIONS=4 MIDIT_CHECKPOINT=0 MAKE_DIAGNOSTIC_PLOTS=0 GF_FANOUT_DIGEST=1 GF_LEGACY_RANK_LAYOUT=0
+export DATA_MODE=synthetic NUM_ITERATIONS=4 MAKE_DIAGNOSTIC_PLOTS=0 GF_FANOUT_DIGEST=1 GF_LEGACY_RANK_LAYOUT=0
 export MIN_FREQ=4e-4   # production's band start; the stock 1e-4 lands on the singular WDM layer 1 (PSD bias 1.39x)
 export NWALKERS=1
 G=$HOME/onewalker_gates; mkdir -p "$G"
@@ -189,9 +189,9 @@ run `docs/multirank-cluster-gates.md`'s Step 5 in this same allocation.
 ### T6 — real-data shape through the campaign script (hours)
 
 ```sh
-NWALKERS=1 NGPUS=2 NODES=2 GF_LEGACY_RANK_LAYOUT=0 NUM_ITERATIONS=20 MIDIT_CHECKPOINT=1 ./scripts/fstat_proposal/submit_gf_6mo_v8.sh
+NWALKERS=1 NGPUS=2 NODES=2 GF_LEGACY_RANK_LAYOUT=0 NUM_ITERATIONS=20 ./scripts/fstat_proposal/submit_gf_6mo_v8.sh
 ```
-`NODES=2` with `NGPUS=2` submits `--nodes=2 --gres=gpu:1 --ntasks=3 --distribution=cyclic` (one GPU per node — the same shape as every gate above); the in-job block derives `GPUS=0`, `N_COMPUTE=2` and launches `mpiexec -n 3 -ppn 1`. The first lines of the job stdout must show `[SUBMIT] NWALKERS=1 on N_COMPUTE=2: one-walker replica mode`. Pass: the staged run reaches the PE stage on mojito data, the digest script shows zero lnL-guard warnings, mid-iteration checkpoint + resume works at one walker (`MIDIT_CHECKPOINT=1` on this gate only). Then the decision on the production one-walker configuration.
+`NODES=2` with `NGPUS=2` submits `--nodes=2 --gres=gpu:1 --ntasks=3 --distribution=cyclic` (one GPU per node — the same shape as every gate above); the in-job block derives `GPUS=0`, `N_COMPUTE=2` and launches `mpiexec -n 3 -ppn 1`. The first lines of the job stdout must show `[SUBMIT] NWALKERS=1 on N_COMPUTE=2: one-walker replica mode`. Pass: the staged run reaches the PE stage on mojito data, the digest script shows zero lnL-guard warnings, a stop and a resume from the last stored row work at one walker. Then the decision on the production one-walker configuration.
 
 ## Triage when a gate fails
 

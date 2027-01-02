@@ -5,8 +5,6 @@ physicist with a waveform. You need no knowledge of the engine.
 
 The global fit is experimental, and this interface will change.
 
-> **Code on this page.** Every block was run in this order on 30 December 2026, on a laptop CPU.
-
 ## What you need
 
 | You bring | It is |
@@ -28,7 +26,7 @@ real source.
 ```python
 # line_source.py
 import numpy as np
-from eryn.priors import UniformDistribution
+from eryn.priors import ProbDistContainer, UniformDistribution
 from lisatools.domains import TDSettings, TDSignal
 
 # The data grid of erebor.blank: 256 x 256 samples, 5 s apart (3.8 days), starting at 0.
@@ -43,9 +41,12 @@ def line_template(log10_amp, f_mhz):
     return TDSignal(np.stack(xyz), GRID)          # shape (3, N)
 
 
-PRIORS = {0: UniformDistribution(-23.0, -21.0),   # log10 of the amplitude
-          1: UniformDistribution(2.9, 3.1)}       # frequency in mHz
+PRIORS = ProbDistContainer({"log10_amp": UniformDistribution(-23.0, -21.0),
+                            "f_mhz": UniformDistribution(2.9, 3.1)})
 ```
+
+The names in `PRIORS` are the names of the parameters in the output. Their order is the order of the
+arguments of the template.
 
 You can return a time-domain, frequency-domain or wavelet signal (`TDSignal`, `FDSignal`,
 `WDMSignal`). The fit transforms it to the domain of the data. The number of samples, the
@@ -63,7 +64,7 @@ TRUTH = np.array([-22.0, 3.0])
 
 
 def make_fit(folder):
-    fit = erebor.blank(nwalkers=4, ntemps=1, file_store_dir=folder,
+    fit = erebor.blank(nwalkers=4, ntemps=1, min_freq=1e-3, file_store_dir=folder,
                        make_diagnostic_plots=False)
     fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
                    injection=TRUTH[None, :])      # start close to here
@@ -100,7 +101,12 @@ print(run.state.log_like[0])                      # four zeros
 del os.environ["LINE_START_FACTOR"]               # back to a small scatter around it
 ```
 
+[Check your plug-in](check_your_plugin.md) has a call that does more: it looks at the template at many
+points of the prior, and stores and loads a small fit.
+
 ## 4. Run
+
+This takes about a minute.
 
 ```python
 fit = make_fit("line_run")
@@ -111,21 +117,24 @@ chain = np.array(chain[10:])                      # leave out the beginning
 print(chain.mean(axis=(0, 1)), chain.std(axis=(0, 1)))
 ```
 
-This takes about a minute. The chain should sit at the true values, -22 and 3 mHz, with a spread of
-about 0.0035 in the first parameter and 6.5e-6 mHz in the second.
+The chain should sit at the true values, -22 and 3 mHz, with a spread of about 0.0035 in the first
+parameter and 6.5e-6 mHz in the second.
 
-Without `store=False`, each iteration is also written to a file:
+Without `store=False`, each iteration is also written to a file, the *store*:
 
 ```python
+import lisatools
+
 fit = make_fit("stored_run")
 for model, state in fit.sample(iterations=3):
     pass
 
-from lisatools.globalfit.hdfbackend import GFHDFBackend
-
-reader = GFHDFBackend(fit.general_info.main_file_path)
-print(reader.get_chain()["line"].shape)           # [iteration, temperature, walker, source, parameter]
+run = lisatools.open_store(fit.general_info.main_file_path)
+print(run["line"].samples())                      # one row for each iteration and walker
 ```
+
+With a longer run, `corner.corner(run["line"].samples(discard=10)[["log10_amp", "f_mhz"]])` plots the
+posterior (`pip install corner`). [Read the output of a fit](read_a_store.md) has the rest.
 
 Use a new folder for each new run. A fit that finds an earlier run in its folder continues it.
 
@@ -153,13 +162,10 @@ also how to change the residual before the first iteration.
   residual per walker, so use `ntemps=1`.
 - **The number of sources is fixed for the default move.** A changing number needs a move of
   your own.
-- **Two similar names have opposite signs.** On one walker's container, `add_signal_to_data`
-  adds. On the array of all walkers, `add_signal_to_residual` *subtracts* the template.
 - **With several MPI ranks, a function sees only some walkers,** and the default move stops with
   an error. Use one process and `fit.sample()`. See
   [Ranks and GPUs in a proposal](ranks_and_gpus.md).
 - **Branches must be added before the run starts.** Moves can be added while it is running.
-- **Nothing checks your branch for you yet,** beyond the test in step 3.
 
 ## When this is not enough
 

@@ -42,7 +42,6 @@ per-call index-bound asserts, each a device sync; default off),
 call: ``SOBBH_GEOM_CACHE`` (``1`` default; anything else disables the per-device
 geometry cache of :meth:`WDMComputationsBase._geometry_kernel_args`).
 """
-import os
 import time
 from copy import deepcopy
 from typing import Optional
@@ -62,11 +61,12 @@ from .wdm_het import (
     compute_wdm_window,
     resolve_tukey_alpha,
 )
+from .utils.env_register import read_env
 
 # Index-bound sanity asserts (debugging aids): each ``int(arr.max())`` is a
 # full device sync per engine call on CuPy. Default OFF in production;
 # opt back in with GB_INDEX_ASSERTS=1. Checked ONCE at import.
-_GB_INDEX_ASSERTS = os.environ.get("GB_INDEX_ASSERTS", "0") == "1"
+_GB_INDEX_ASSERTS = read_env("GB_INDEX_ASSERTS") == "1"
 
 # F-stat basis-filter fold. The 4 Cornish & Crowder basis filters are 2 psi
 # stages x 2 phase quadratures, and the analytic TDI is an EXACT phasor in
@@ -93,7 +93,7 @@ _GB_INDEX_ASSERTS = os.environ.get("GB_INDEX_ASSERTS", "0") == "1"
 # Checked ONCE at import; the per-instance ``fstat_fold`` attribute (and the
 # ``get_fstat_ll_wdm`` kwarg of the same name) override it, which is how the
 # parity gate runs both paths in one process.
-_GB_FSTAT_FOLD = int(os.environ.get("GB_FSTAT_FOLD", "1") != "0")
+_GB_FSTAT_FOLD = int(read_env("GB_FSTAT_FOLD") != "0")
 
 # Orbit spline cache for the F-stat kernel (2026-09-01). The get_ll kernel has
 # routed its TD-builds through a per-chunk shared-mem cubic-spline cache of the
@@ -103,7 +103,7 @@ _GB_FSTAT_FOLD = int(os.environ.get("GB_FSTAT_FOLD", "1") != "0")
 # candidates with exactly the orbit approximation the likelihood uses, which is
 # the consistent choice. ``GB_FSTAT_ORBIT_CACHE=0`` forces the F-stat back to
 # direct lookups (get_ll unaffected) as the reference / safety valve.
-_GB_FSTAT_ORBIT_CACHE = int(os.environ.get("GB_FSTAT_ORBIT_CACHE", "1") != "0")
+_GB_FSTAT_ORBIT_CACHE = int(read_env("GB_FSTAT_ORBIT_CACHE") != "0")
 
 # Fused phase-max sign contract: the chunked kernels also accumulate the
 # quadrature of each candidate-linear inner product (Im of the parity-map
@@ -605,7 +605,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         # per-call re-assert so the cluster can bisect the cache without a
         # revert. Still device-local -- the escape drops the CACHE, not the
         # relocation.
-        if os.environ.get("SOBBH_GEOM_CACHE", "1").strip() != "1":
+        if read_env("SOBBH_GEOM_CACHE").strip() != "1":
             return self._geometry_args_fresh()
 
         cache = getattr(self, "_geom_args_by_device", None)

@@ -36,6 +36,15 @@ class LookupsTest(unittest.TestCase):
         want = np.einsum("imn,ijmn,jmn->", a.arr, noise.invC, b.arr)
         self.assertAlmostEqual(inner_product(a, b, psd=noise) / want, 1.0, places=12)
 
+    def test_a_signal_with_itself(self):
+        """<h|h> takes each pair of channels once; a copy of h takes all nine."""
+        a, _, noise = example(grid())
+        copy = WDMSignal(a.arr.copy(), a.settings)
+        nine, six = (inner_product(a, x, psd=noise) for x in (copy, a))
+        self.assertAlmostEqual(six / nine, 1.0, places=13)
+        self.assertEqual(inner_product(a, a, psd=noise, complex=True),
+                         inner_product(a, copy, psd=noise, complex=True))
+
     def test_the_mask_is_read_once_per_signal(self):
         a, b, noise = example(grid())
         inner_product(a, b, psd=noise)

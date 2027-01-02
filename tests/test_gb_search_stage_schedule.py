@@ -173,7 +173,8 @@ class FeatureIndependenceTest(unittest.TestCase):
     configuration, not an accident.
     """
 
-    def test_both_default_off_in_gbsettings(self):
+    def test_the_defaults_in_gbsettings(self):
+        """The valve is on and the per-walker stage off, as in the long runs."""
         from lisatools.globalfit.stock.erebor.gb import GBSettings
 
         for name in ("GB_SEARCH_STAGE_PER_WALKER",
@@ -183,7 +184,7 @@ class FeatureIndependenceTest(unittest.TestCase):
         fields = {f.name: f for f in dataclasses.fields(GBSettings)}
         self.assertFalse(
             fields["search_stage_per_walker"].default_factory())
-        self.assertFalse(
+        self.assertTrue(
             fields["search_shutoff_per_walker"].default_factory())
 
     def test_valve_on_stage_off_is_the_production_shape(self):
@@ -1188,7 +1189,9 @@ class DropSearchMovesKnobTest(unittest.TestCase):
         'knob resolves, consuming path never runs' shape that has
         produced several defects in this run."""
         import inspect
-        src = inspect.getsource(self.m)
+
+        from lisatools.globalfit.staged import compose
+        src = inspect.getsource(compose)
         self.assertEqual(src.count("if _drop_slot(slot):"), 2)
 
     def test_the_move_is_still_BUILT(self):
@@ -1573,8 +1576,8 @@ class InModelAfterRemovalTest(unittest.TestCase):
     @staticmethod
     def _src():
         import pathlib
-        return (pathlib.Path(__file__).resolve().parents[1] / "scripts"
-                / "fstat_proposal" / "run_combined_staged.py").read_text()
+        return (pathlib.Path(__file__).resolve().parents[1] / "src" / "lisatools"
+                / "globalfit" / "staged" / "compose.py").read_text()
 
     # (a) composition and ORDER
     def test_it_FOLLOWS_rj_prior_removal_in_both_assemblies(self):

@@ -29,10 +29,13 @@ import sys
 import h5py
 import numpy as np
 
+from ..sampling.gb_two_groups import two_group_prior
+from ..utils.stagetimer import get_mode
 from .named_transforms import parameter_names, transform_record
 from .store_record import (
     MUST_MATCH,
     RECORD,
+    SECONDS,
     differences,
     fingerprint,
     is_complete,
@@ -42,6 +45,7 @@ from .store_record import (
     share_record,
     write_record,
 )
+from ..utils.env_register import our_names, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +58,7 @@ noise/                the noise model and the tables that it needs
 branches/NAME/        the parameters of a branch: names, units, priors, how they become physical ones
 sessions/000, 001 ..  one for each start of the run: its first row, versions of the code, settings,
                       environment, ranks and devices, and what changed since the start before it
+seconds/              how long each move took, for each row; only if the run measured it
 
 The hot temperatures of a large branch may be kept only for every so many-th row and the latest: then
 hot_rows/BRANCH (outside this group) says which. sessions/... has the number that was in force.
@@ -416,6 +421,11 @@ def _write_branch(group, write, name, info, backend):
         write(f"{where}/waveform", to_json(waveform), "How the templates are computed, as JSON")
     if "band_edges" in group.get(f"sub_backend/{name}", ()):
         link_record(group, f"{where}/band_edges", f"sub_backend/{name}/band_edges")
+    groups = two_group_prior((setting("priors") or {}).get(name))
+    if groups is not None:
+        write(f"{where}/two_group_prior", groups.record(),
+              "The numbers of the prior on frequency, chirp mass and frequency-derivative ratio",
+              must_match=True)
     if setting("table_record"):
         write_binaries(group, name, setting("table_record"), setting("fixed_params"), write)
 
@@ -514,6 +524,7 @@ def _add_session(group, run, first_row, seed, changes, old):
         "walkers": int(general.nwalkers),
         "seed": seed if seed is not None else getattr(general, "random_seed", None),
         "hot_rows_every": int(getattr(general, "hot_rows_every", 1)),
+        "stage_timing": get_mode(),
         "earlier_rows": f"rows 0 to {first_row - 1} were made by a version that is not known"
                         if old else None},
         "One start of the run")
@@ -582,27 +593,19 @@ def _checkout(module):
         return "", ""
 
 
-@functools.lru_cache(maxsize=1)
-def _names_in_code() -> frozenset:
-    """Every text in capitals in the code of lisatools: among them the variables that it reads."""
-    pattern, names = re.compile(r"""["']([A-Z][A-Z0-9_]{2,})["']"""), set()
-    for file in pathlib.Path(__file__).resolve().parents[1].rglob("*.py"):
-        names.update(pattern.findall(file.read_text(errors="ignore")))
-    return frozenset(names)
-
-
 def environment(branches=()) -> str:
     """The variables that a fit reads, as lines ``NAME=value``.
 
-    These are the names that occur in the code of lisatools, those that begin with the name of a
+    These are the names that lisatools reads (:mod:`lisatools.utils.env_register`), those that begin with the name of a
     branch (also when they are misspelled and nothing reads them), and a few that steer the
     libraries. The rest of the environment is private and is left out, and so is every name with a
     word such as ``TOKEN`` in it.
     """
+    names = our_names() - {"TMPDIR"}
     prefixes = (*(f"{str(name).upper()}_" for name in branches), "GF_", *_OTHER_VARIABLES)
     return "\n".join(
         f"{name}={value}".replace("\n", "\\n") for name, value in sorted(os.environ.items())
-        if (name in _names_in_code() - {"TMPDIR"} or name.startswith(prefixes))
+        if (name in names or name.startswith(prefixes))
         and not _SECRET & set(name.split("_")))
 
 
@@ -637,7 +640,7 @@ def _gpu_names(gpus):
 def _warm_start_path(run):
     """The file with the fit of an earlier run that new ``gb`` sources are drawn from, or ``None``."""
     info = run.source_info.get("gb")
-    path = getattr(info, "warm_start_components", "") or os.environ.get("GB_WARM_START_COMPONENTS")
+    path = getattr(info, "warm_start_components", "") or read_env("GB_WARM_START_COMPONENTS", None)
     return str(path).strip() if info is not None and path else None
 
 
@@ -652,7 +655,7 @@ def write_warm_start(backend, run):
         return
     with np.load(path, allow_pickle=False) as file:
         content = {name: file[name] for name in file.files}
-    source = os.environ.get("GB_WARM_START_SOURCE_STORE", "").strip()
+    source = read_env("GB_WARM_START_SOURCE_STORE").strip()
     if os.path.isfile(f"{path}.source"):
         source = pathlib.Path(f"{path}.source").read_text().strip()
     with backend.open("a") as file:
@@ -736,7 +739,35 @@ def _recipe(run):
     stages = getattr(recipe, "stages", None) or []
     return [{"stage": str(getattr(stage, "name", "")), "kind": str(getattr(stage, "kind", "")),
              "moves": [str(move) for move in stage.move_names()]
-             if hasattr(stage, "move_names") else []} for stage in stages]
+             if hasattr(stage, "move_names") else [], **_steps(recipe, stage)} for stage in stages]
+
+
+def _steps(recipe, stage) -> dict:
+    """The steps that each noise and single-source move of a stage makes in one iteration.
+
+    They are the ``num_prop_repeats`` of the branch, unless the stage declares a number of its own.
+    A search for the best likelihood repeats its moves until nothing improves any more. How often is
+    not known before, so its moves are under ``steps_per_repetition``; the acceptance counts in the
+    store have all steps.
+    """
+    from .moves.globalfitmove import MaxLogLCombineMove
+    from .recipe import iter_move_tree, move_branches
+
+    built = {entry["name"]: entry["adjust"] for entry in getattr(recipe, "recipe", None) or []}
+    step = built.get(getattr(stage, "name", None))
+    own = getattr(step, "pe_repeats", None) or {}
+    moves = list(iter_move_tree(getattr(step, "moves", None)))
+    joint = {id(move) for search in moves if isinstance(search, MaxLogLCombineMove)
+             for move in iter_move_tree(search.moves)}
+    steps = {}
+    for move in moves:
+        if getattr(move, "num_repeats", None) is None or not move_branches(move):
+            continue
+        name = getattr(move, "gf_move_name", None) or getattr(move, "name", type(move).__name__)
+        repeats = id(move) in joint or getattr(move, "max_logl_mode", False)
+        steps.setdefault("steps_per_repetition" if repeats else "steps", {})[str(name)] = int(
+            next((own[b] for b in move_branches(move) if b in own), move.num_repeats))
+    return steps
 
 
 def _fields(value) -> dict:
@@ -885,6 +916,8 @@ def _copy_record(group, new):
         about = group[f"{RECORD}/{path}"]
         write_record(new, path, content, part["description"], must_match=part["use"] == MUST_MATCH,
                      units=_notes(about, "units"), axes=_notes(about, "axes"))
+    if SECONDS in group:
+        group.copy(SECONDS, new.require_group(RECORD))
     if RECORD in new:
         lines = "".join(f"- {what}\n" for what in dict.fromkeys(missing))
         write_record(new, "README", README + _README_OF_A_COPY + lines, "What is where")
