@@ -28,7 +28,7 @@ from lisatools.globalfit.branchview import _open_work, had_for_restart, take_bac
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
 from lisatools.globalfit.hdfbackend import GFHDFBackend, PerLeafLadderHDFBackend
-from lisatools.globalfit.moves import PSDMove, SliceMove, VGBSpecialStretchMove
+from lisatools.globalfit.moves import SliceMove, VGBSpecialStretchMove, eigen_table_persist
 from lisatools.globalfit.recipe import SingleSourcePEBuilder
 from lisatools.globalfit.restart import RestartValues, _numbers_as_then, _numbers_now, _vgb_after_restart, _vgb_for_restart
 from lisatools.globalfit.run import GlobalFit
@@ -448,6 +448,18 @@ class RanksTest(Runs):
                 for rank, (shared, own) in parts.items():
                     self.assertEqualParts(own[name], stored["ranks"][rank][name])
                     self.assertEqualParts(shared[name], stored["shared"][name])
+
+    def test_a_new_run_does_not_depend_on_who_is_faster(self):
+        """The head writes its tables into a file. The other ranks may find it or not, and must not look."""
+        make = line_fit(lambda: [Source(eigen)])
+        fit = make(self.path("run"))
+        fit.build()
+        eigen_table_persist.save_entry(
+            eigen_table_persist.sidecar_path(self.store(fit)), "line", 0, eigen_table_persist.make_entry(
+                np.eye(2), np.ones(2), 3, scope="walker_max", ndim=2, ntemps=3, nwalkers=2))
+        _, stored = self.run_ranks(make, 1)
+        self.assertEqual(stored["ranks"]["0"]["source"]["tables"]["0"]["visits"], 4)  # the head has taken it
+        self.assertEqual(stored["ranks"]["1"]["source"]["tables"]["0"]["visits"], 1)
 
     def test_walkers_that_are_divided_in_another_way(self):
         """One process goes on with the store of two ranks: the ladders and clocks are there, the tables not."""
