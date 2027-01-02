@@ -29,6 +29,7 @@ Example:
 """
 
 from __future__ import annotations
+from .utils.env_register import read_env
 
 __all__ = [
     "check_lisa_model", "CurrentNoises", "DefaultOrbits", "EqualArmlengthOrbits", "ESAOrbits",
@@ -678,7 +679,7 @@ class Orbits(LISAToolsParallelModule, ABC):
 
     def _tables_key(self, t_arr) -> Optional[tuple]:
         """What the tables depend on. ``None``, not to share them, for a class that reads them elsewhere."""
-        if os.environ.get("LISATOOLS_ORBITS_CACHE", "1") == "0" or any(
+        if read_env("LISATOOLS_ORBITS_CACHE") == "0" or any(
             getattr(type(self), name) is not getattr(Orbits, name)
             for name in ("open", "_setup", "t_base", "ltt_base", "x_base", "n_base", "v_base")
         ):

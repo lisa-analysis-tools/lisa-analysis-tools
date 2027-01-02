@@ -31,6 +31,7 @@ configured once per identity and shared (``LISATOOLS_ORBITS_CACHE``; see
 """
 
 from __future__ import annotations
+from ..utils.env_register import read_env
 
 __all__ = [
     "FDTDIonTheFly", "FDTDIOutput", "GBFDTDIonTheFly", "GBTDIonTheFly", "SOBBHTDIonTheFly",
@@ -135,7 +136,7 @@ def _get_configured_orbits(orbits):
     """
     import os
 
-    if os.environ.get("LISATOOLS_ORBITS_CACHE", "1") == "0":
+    if read_env("LISATOOLS_ORBITS_CACHE") == "0":
         out = deepcopy(orbits)
         out.pycppdetector_args
         return out

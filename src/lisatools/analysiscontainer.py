@@ -32,11 +32,11 @@ Example:
 """
 
 from __future__ import annotations
+from .utils.env_register import read_env
 
 __all__ = ["AnalysisContainer", "AnalysisContainerArray"]
 
 import math
-import os
 import warnings
 from abc import ABC
 from concurrent.futures import ThreadPoolExecutor
@@ -3036,7 +3036,7 @@ class AnalysisContainerArray:
         """
         if self.gpus is None:
             return
-        if not bool(int(os.environ.get("ACA_REPACK_FREE_BLOCKS", "1"))):
+        if not bool(int(read_env("ACA_REPACK_FREE_BLOCKS"))):
             return
         for gpu in self.gpus:
             with self.xp.cuda.Device(int(gpu)):
