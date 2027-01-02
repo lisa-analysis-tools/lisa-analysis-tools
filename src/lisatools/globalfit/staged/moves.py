@@ -1,30 +1,30 @@
-"""The moves and the stop rule that only the staged run has."""
+"""The operators and the stop rule that only the staged run has."""
 from __future__ import annotations
 
-from lisatools.globalfit.moves.globalfitmove import Move
+from lisatools.globalfit.moves.globalfitmove import Operator
 from lisatools.utils.env_register import read_env
 
 
-class JointMaxLogLSearch(Move):
-    """A set of stock moves converging under ONE max-logl criterion.
+class JointMaxLogLSearch(Operator):
+    """A set of stock operators converging under ONE max-logl criterion.
 
     ``PSDMove(max_logl_mode=True)`` converges each noise branch separately,
     to its own plateau. psd and galfor are two parameterizations of the same
-    noise model -- galfor moves change the residual the psd move is fitting
+    noise model -- galfor operators change the residual the psd operator is fitting
     and vice versa -- so maximizing them independently can stall each where
     the pair could still climb together. This promotes the criterion to span
     both.
 
-    Wraps the ``*_pe`` moves DELIBERATELY: ``max_logl_mode`` is consulted in
+    Wraps the ``*_pe`` operators DELIBERATELY: ``max_logl_mode`` is consulted in
     exactly one place (``psdmove.py:918``), choosing between the plateau loop
-    and a single ``run_move_for_loop``. So the pe move IS the search move
+    and a single ``run_move_for_loop``. So the pe operator IS the search operator
     minus its private loop -- the right inner behaviour here. Wrapping the
-    ``*_search`` moves would nest two plateau loops.
+    ``*_search`` operators would nest two plateau loops.
 
     This is also what makes ``Stage(kind="search")`` correct for these
     stages: ``SearchRecipeStep`` reports done on its FIRST check, because the
-    stopping criterion is supposed to live INSIDE the move. A stage that
-    listed the moves side by side would run one pass and advance -- the
+    stopping criterion is supposed to live INSIDE the operator. A stage that
+    listed the operators side by side would run one pass and advance -- the
     criterion has to span the whole stage, which is what this object is.
 
     Module level, not a closure: the pre-build fit must pickle/deepcopy
@@ -49,37 +49,37 @@ class JointMaxLogLSearch(Move):
         # This instance's OWN plateau tolerance (nats) and round ceiling (rounds
         # over the instance's life, MaxLogLCombineMove.max_iter). None = the
         # globals MAXLOGL_TOL / MAXLOGL_MAX_ITER, as before. Set on the built
-        # move AFTER construction, because its __init__ lets those globals
+        # operator AFTER construction, because its __init__ lets those globals
         # override its constructor arguments (the source_search stage's
         # SOURCE_SEARCH_TOL / SOURCE_SEARCH_MAX_ROUNDS, 2026-10-08).
         self.tol = None if tol is None else float(tol)
         self.max_rounds = None if max_rounds is None else int(max_rounds)
 
     def stock_dependencies(self):
-        """The stock moves this wraps -- without this they are never BUILT.
+        """The stock operators this wraps -- without this they are never BUILT.
 
-        Variant setup functions construct only the stock moves the recipe
-        asks for (``recipe.stock_names()``). This move resolves by its own
-        ``setup``, so its name tells the builder nothing about the moves it
-        composes; under STAGE_NOISE_ONLY, where these are the only moves in
-        the recipe, that left ``ctx.stock_moves`` completely empty.
+        Variant setup functions construct only the stock operators the recipe
+        asks for (``recipe.stock_names()``). This operator resolves by its own
+        ``setup``, so its name tells the builder nothing about the operators it
+        composes; under STAGE_NOISE_ONLY, where these are the only operators in
+        the recipe, that left ``ctx.stock_operators`` completely empty.
         """
         return list(self.inner_names)
 
     def setup(self, ctx):
         from lisatools.globalfit.moves.globalfitmove import MaxLogLCombineMove
 
-        missing = [n for n in self.inner_names if n not in ctx.stock_moves]
+        missing = [n for n in self.inner_names if n not in ctx.stock_operators]
         if missing:
             raise ValueError(
-                f"{self.name}: no stock move(s) {missing} (available: "
-                f"{sorted(ctx.stock_moves)})."
+                f"{self.name}: no stock operator(s) {missing} (available: "
+                f"{sorted(ctx.stock_operators)})."
             )
         # only passed when set, so every other instance is built exactly as before
         _restart = ({"restart_each_propose": True}
                     if getattr(self, "restart_each_propose", False) else {})
         mv = MaxLogLCombineMove(
-            [ctx.stock_moves[n] for n in self.inner_names],
+            [ctx.stock_operators[n] for n in self.inner_names],
             num_checks=(
                 int(read_env("NOISE_SEARCH_CHECKS"))
                 if self.num_checks is None else int(self.num_checks)
@@ -101,8 +101,8 @@ def apply_release_tol(inner, tol):
     """Give a built max-logL search ITS OWN plateau tolerance.
 
     ``MaxLogLCombineMove.__init__`` reads ``MAXLOGL_TOL`` and lets it override
-    the ``tol`` it was constructed with, so a per-move tolerance has to be set
-    on the instance afterwards. ``tol`` None = keep whatever the move has.
+    the ``tol`` it was constructed with, so a per-operator tolerance has to be set
+    on the instance afterwards. ``tol`` None = keep whatever the operator has.
     """
     if tol is None:
         return inner
@@ -150,7 +150,7 @@ class GatedNoiseSearch(JointMaxLogLSearch):
         self.release_to_convergence = bool(release_to_convergence)
 
     def stock_dependencies(self):
-        """The wrapped noise moves PLUS the in-model follow-up, so all are built."""
+        """The wrapped noise operators PLUS the in-model follow-up, so all are built."""
         deps = list(self.inner_names)
         if self.in_model_name and self.in_model_name not in deps:
             deps.append(self.in_model_name)
@@ -161,21 +161,21 @@ class GatedNoiseSearch(JointMaxLogLSearch):
 
         inner = super().setup(ctx)
         apply_release_tol(inner, self.release_tol)
-        galfor = ctx.stock_moves.get("galfor_pe")
+        galfor = ctx.stock_operators.get("galfor_pe")
         if galfor is None:
             raise ValueError(
                 f"{self.name}: the galfor ratchet needs the stock 'galfor_pe' "
-                f"move to perform the forced step (available: "
-                f"{sorted(ctx.stock_moves)}).")
+                f"operator to perform the forced step (available: "
+                f"{sorted(ctx.stock_operators)}).")
         in_model = None
         if self.in_model_name:
-            in_model = ctx.stock_moves.get(self.in_model_name)
+            in_model = ctx.stock_operators.get(self.in_model_name)
             if in_model is None:
                 raise ValueError(
-                    f"{self.name}: the in-model follow-up move "
+                    f"{self.name}: the in-model follow-up operator "
                     f"{self.in_model_name!r} is not built (GB_SEARCH_IN_MODEL=0?). "
                     "The ratchet requires it: the GB sources must settle to a "
-                    "changed noise before any RJ move scores against it.")
+                    "changed noise before any RJ operator scores against it.")
         gate = NoiseRatchetGate(inner, galfor, self.delta, in_model_move=in_model,
                                 release_to_convergence=self.release_to_convergence)
         gate.gf_move_name = self.name

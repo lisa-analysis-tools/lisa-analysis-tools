@@ -152,7 +152,7 @@ For every walker, the fit
    subtracts it. For a noise block it renews the noise of the walker.
 
 As in enchilada, a block sees its own residual and nothing else. What is different is the record. enchilada
-keeps the templates, and a fit of lisatools the parameters. Another move of the fit may therefore change
+keeps the templates, and a fit of lisatools the parameters. Another operator of the fit may therefore change
 the parameters of a block between two of its steps, together with the residual:
 [`branch_view(model, state, "sine").commit(w, x)`](three_ways_in.md) does both. The block goes on from there.
 
@@ -280,7 +280,7 @@ the correlations between neighbours. For white noise this is exact.
   the noise are made again from the parameters, with `state_from_parameters`. The fit checks at the start
   that this gives the same template. The random generators are in the store too. What a block
   remembers in its own attributes is lost; `initial_sample` is called before the first step, so that it
-  can set itself up again. What such a sampler has to promise is the same as for your own move:
+  can set itself up again. What such a sampler has to promise is the same as for your own operator:
   [What your sampler promises](three_ways_in.md#what-your-sampler-promises).
 - Under several MPI ranks (`fit.run()`), each rank samples its own walkers. `anchor=` works in one process
   only, and ranks that share a walker are not supported.

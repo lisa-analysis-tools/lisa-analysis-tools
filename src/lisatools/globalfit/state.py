@@ -1778,7 +1778,7 @@ class ModuleSubState(eryn_State):
 class ExternalBlockState(ModuleSubState):
     """What a branch keeps that is sampled by a block of another package.
 
-    See :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`. In addition to the
+    See :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockOperator`. In addition to the
     parameters of each walker:
 
     Attributes:

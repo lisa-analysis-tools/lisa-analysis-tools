@@ -1,9 +1,9 @@
-"""A block of another package as a move of the global fit: :class:`ExternalBlockMove`.
+"""A block of another package as an operator of the global fit: :class:`ExternalBlockOperator`.
 
 A block models one signal, or one part of the noise, with a sampler of its own
 (:mod:`lisatools.globalfit.blocks`). It knows one state. The global fit has several walkers, and each
 is a complete state of the fit, with its own residual and its own noise. So each walker has a state of
-the block of its own. In every iteration, for every walker, the move
+the block of its own. In every iteration, for every walker, the operator
 
 1. makes the template of the parameters that the walker has now, with ``state_from_parameters`` of the
    block, and puts it back into the residual;
@@ -13,7 +13,7 @@ the block of its own. In every iteration, for every walker, the move
 5. takes all of it over or nothing: the parameters, the noise, and the generator as the block left it;
 6. makes the template of the new parameters in the same way, and subtracts it.
 
-The parameters in the state are the only record of the block. Another move may change them, together
+The parameters in the state are the only record of the block. Another operator may change them, together
 with the residual, as :func:`~lisatools.globalfit.branch_view` does. The next step starts from there.
 The array that a block returned is compared with the one that is subtracted, and not used otherwise.
 
@@ -49,12 +49,12 @@ from ..blocks import (
     new_signal,
 )
 from ..state import ExternalBlockState
-from .globalfitmove import GlobalFitMove, Move
+from .globalfitmove import GlobalFitOperator, Operator
 from .walkerfanout import WalkerFanoutMixin
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["BlockError", "ExternalBlockMove"]
+__all__ = ["BlockError", "ExternalBlockOperator"]
 
 #: The only column of a block without parameters: a branch needs one.
 NO_PARAMETERS = "no_parameters"
@@ -92,7 +92,7 @@ class _BlockNoise:
     """Takes the place of the noise model of a fit that has its noise from blocks.
 
     The containers are made with the noise of the first states. Each walker gets its own when the
-    moves are set up.
+    operators are set up.
     """
 
     def __init__(self, grid):
@@ -105,12 +105,12 @@ class _BlockNoise:
 class _Template:
     """The ``signal_gen`` of a block: the signal for the numbers of one row of the store."""
 
-    def __init__(self, move):
-        self.move = move
+    def __init__(self, operator):
+        self.operator = operator
 
     def __call__(self, *row):
-        template = self.move._rebuild(np.array(row, dtype=float).ravel()).template
-        return self.move._zero() if template is None else template
+        template = self.operator._rebuild(np.array(row, dtype=float).ravel()).template
+        return self.operator._zero() if template is None else template
 
     def __deepcopy__(self, memo):
         return self
@@ -148,7 +148,7 @@ def _arrays(state) -> list:
     return [array for array in found if array is not None]
 
 
-class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
+class ExternalBlockOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove):
     """Samples one branch with a block that was written for one state.
 
     Which object samples which walker:
@@ -158,7 +158,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
     * ``block`` is an object: each walker gets a copy. The copies are made before its first step.
     * It is an object with the attribute ``stateless = True``. With it the author of the block says
       that ``sample`` and ``initial_sample`` depend on their arguments alone. Then the one object
-      serves all walkers in turn. At the start the move compares two equal calls with another one in
+      serves all walkers in turn. At the start the operator compares two equal calls with another one in
       between, and stops if they differ.
     * It is an object that cannot be copied and does not say so: refused, unless the fit has one
       walker. ``anchor=w`` lets it sample walker ``w`` alone, and the others use the state of this
@@ -169,7 +169,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
     Under several MPI ranks, each rank samples its own walkers.
 
     Args:
-        name: Name of the branch, and of the move. The names of the ready-made branches are taken.
+        name: Name of the branch, and of the operator. The names of the ready-made branches are taken.
         block: See above, and :mod:`lisatools.globalfit.blocks` for what a block is.
         settings (dict, optional): Arguments for ``block``, if it is a class or a function.
         data_domain: Only for a block written for enchilada: the domain of its data, ``"time"``
@@ -187,7 +187,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             They are used again if the parameters are the same to the last bit, which saves one call
             of ``state_from_parameters`` for each step. The log says how much memory it takes. With
             ``False`` nothing is kept.
-        every: Run the move in every ``every``-th iteration of its stage.
+        every: Run the operator in every ``every``-th iteration of its stage.
 
     Attributes:
         role: ``"signal"`` or ``"noise"``, when the fit is built.
@@ -201,8 +201,8 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             raise ValueError(f"{name!r} is the name of a ready-made branch. Choose another name.")
         if walkers_per_visit is not None and walkers_per_visit < 1:
             raise ValueError("walkers_per_visit must be at least 1.")
-        Move.__init__(self, name, branch=name, every=every)
-        GlobalFitMove.__init__(self, name=name)
+        Operator.__init__(self, name, branch=name, every=every)
+        GlobalFitOperator.__init__(self, name=name)
         ErynMove.__init__(self)
         self.given = _Given(block, settings)
         self.data_domain, self.channels = data_domain, channels
@@ -210,7 +210,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         self.anchor, self.walkers_per_visit = anchor, walkers_per_visit
         self.keep_templates = bool(keep_templates)
         self.role = None
-        self._own_branch = None             # whether this move has added its branch
+        self._own_branch = None             # whether this operator has added its branch
         self._no_signal = False             # a noise block without a signal: its branch has no signal_gen
         self._columns = self._reference = None
         self._drop_run()
@@ -301,7 +301,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         self._check_store(general.main_file_path, names)
         row = self._row(first.parameters)
         fit.add_branch(
-            self.branch, ndim=len(names), ntemps=1, moves=[],
+            self.branch, ndim=len(names), ntemps=1, operators=[],
             priors=self.priors or ProbDistContainer(dict(zip(names, map(StartValue, row)))),
             injection=None if self.priors is None else row[None],
             signal_gen=None if self._no_signal else _Template(self),
@@ -345,7 +345,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         if sampled:
             raise ValueError(
                 f"Block {self.name!r} models noise, and so do the branches {sampled} of this fit. Their "
-                "moves replace the whole noise. Use one or the other (fit.remove_branch).")
+                "operators replace the whole noise. Use one or the other (fit.remove_branch).")
         if not self._own_branch:
             raise ValueError(f"Block {self.name!r} models noise. Add it with fit.add_block, which makes "
                              "the fit take its noise from there.")
@@ -385,7 +385,7 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
             BlockError: The block stopped with an error, or what it returned is not valid.
         """
         if self._containers is ctx.acs:
-            return None         # the move is in several stages, and it is ready
+            return None         # the operator is in several stages, and it is ready
         several = ctx.layout is not None and not ctx.layout.is_single()
         if several and self.anchor is not None:
             raise ValueError(f"Block {self.name!r}: anchor=... works in one process only.")
@@ -429,14 +429,14 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         return None
 
     def _find_noise_blocks(self, ctx):
-        """``{name: move}`` of the noise blocks of this run, one for all blocks; empty without any.
+        """``{name: operator}`` of the noise blocks of this run, one for all blocks; empty without any.
 
-        The move is ``None`` as long as its walkers have no state.
+        The operator is ``None`` as long as its walkers have no state.
         """
         if not hasattr(ctx.acs, "noise_blocks"):
-            moves = [move for stage in ctx.recipe.stages for move in stage.moves]
-            ctx.acs.noise_blocks = {move.branch: None for move in moves
-                                    if isinstance(move, ExternalBlockMove) and move.role == "noise"}
+            operators = [operator for stage in ctx.recipe.stages for operator in stage.operators]
+            ctx.acs.noise_blocks = {operator.branch: None for operator in operators
+                                    if isinstance(operator, ExternalBlockOperator) and operator.role == "noise"}
         self._noise_blocks = ctx.acs.noise_blocks
         if self.role == "noise":
             self._noise_blocks[self.branch] = self
@@ -614,10 +614,10 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
 
     def _forget(self, state, offset):
         """Keep what belongs to the parameters in ``state``, to save the next call; or nothing."""
-        for move in {self, *filter(None, self._noise_blocks.values())}:
-            walkers = range(len(move._containers) if move.keep_templates else 0)
-            now = {move._key(w, move._row_in(state, offset + w)) for w in walkers}
-            move._kept = {key: kept for key, kept in move._kept.items() if key in now}
+        for operator in {self, *filter(None, self._noise_blocks.values())}:
+            walkers = range(len(operator._containers) if operator.keep_templates else 0)
+            now = {operator._key(w, operator._row_in(state, offset + w)) for w in walkers}
+            operator._kept = {key: kept for key, kept in operator._kept.items() if key in now}
 
     def _rebuild(self, row):
         """The state with the parameters ``row``, made by ``state_from_parameters``."""
@@ -644,8 +644,8 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
 
     def _noise_of_others(self, w, state, at):
         """The matrices of the other noise blocks, from their parameters in ``state``."""
-        return [move._state_of(w, move._row_in(state, at)).noise.sens_mat
-                for move in self._noise_blocks.values() if move not in (None, self)]
+        return [operator._state_of(w, operator._row_in(state, at)).noise.sens_mat
+                for operator in self._noise_blocks.values() if operator not in (None, self)]
 
     def _whole_noise(self, w, state, at, own):
         """The noise of walker ``w``: what the other noise blocks give, and the state ``own`` of this one."""

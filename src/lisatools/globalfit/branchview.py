@@ -88,10 +88,38 @@ def _open_work(containers):
     ``{operator: (undone steps, steps, when to speak about it)}``. ``warned``: the operators that
     have been told of sources that are in the residual twice. ``had``: ``{(operator,
     function that picks): {branch: (who, boolean array)}}``, the sources that each operator had at the end
-    of its last call (``stay_open``).
+    of its last call (``stay_open``). ``had_then``: the same from before a restart, see :func:`take_back_had`.
     """
     return vars(containers).setdefault("_open_work", SimpleNamespace(
-        own=None, out={}, changes={}, templates={}, undone={}, warned=set(), had={}))
+        own=None, out={}, changes={}, templates={}, undone={}, warned=set(), had={}, had_then={}))
+
+
+def _in_words(picks):
+    """A name for a function that picks sources, the same one in the next process."""
+    words = repr(picks)
+    return getattr(picks, "__qualname__", type(picks).__qualname__) if " at 0x" in words else words
+
+
+def had_for_restart(containers):
+    """The sources that the operators with ``stay_open`` have had, for the store.
+
+    Returns:
+        dict: ``{number: {"operator", "picks", "sources": {branch: boolean array [walker, slot]}}}``. Two functions
+        of one operator with the same name are left out: after a restart nobody could tell which is which.
+    """
+    had = [(name, _in_words(picks), sources) for (name, picks), sources in _open_work(containers).had.items()]
+    names = [entry[:2] for entry in had]
+    return {str(i): {"operator": name, "picks": words,
+                     "sources": {branch: mask & (who >= 0) for branch, (who, mask) in sources.items()}}
+            for i, (name, words, sources) in enumerate(had) if names.count((name, words)) == 1}
+
+
+def take_back_had(containers, kept):
+    """The counterpart of :func:`had_for_restart`, before the first step."""
+    _open_work(containers).had_then = {
+        (entry["operator"], entry["picks"]): {
+            branch: (np.broadcast_to(np.arange(mask.shape[1]), mask.shape), mask)
+            for branch, mask in entry["sources"].items()} for entry in kept.values()}
 
 
 def _who(state, branch):
@@ -416,7 +444,7 @@ def check_residual_option(residual, drift="keep"):
     return list(dict.fromkeys(names))
 
 
-class _NotAskedFor(ValueError):
+class NotAskedFor(ValueError):
     """An operator changed a source that it had not asked for."""
 
 
@@ -456,7 +484,7 @@ def settle(branch, start, end, picked, again):
                 f"slot(s) {np.flatnonzero(changed[walker]).tolist()}.")
         if np.any(changed & again):
             text += " It is in your selection now, and was not when the call began."
-        raise _NotAskedFor(text)
+        raise NotAskedFor(text)
     return inds & ~others, np.any((inds & ~again) != others, axis=-1)
 
 
@@ -679,7 +707,9 @@ class OwnResidual:
     def _with_those_of_before(self, picked, state):
         """Add the sources that the operator had at the end of its last call, with ``stay_open``."""
         if self._stay_open:
-            had_before = _open_work(self._containers).had.get((self._name, self._residual), {})
+            work, key = _open_work(self._containers), (self._name, self._residual)
+            had_before = work.had[key] if key in work.had else work.had_then.get(
+                (self._name, _in_words(self._residual)), {})
             for name, (before, had) in had_before.items():
                 now = _who(state, name)
                 mask = picked.setdefault(name, np.zeros(now.shape, dtype=bool))
@@ -728,7 +758,7 @@ class OwnResidual:
                 if name in self._picked:
                     sources[name] = subtract
                 elif subtract.any():
-                    raise _NotAskedFor(f"your operator added a source to {name!r}, which it did not ask for.")
+                    raise NotAskedFor(f"your operator added a source to {name!r}, which it did not ask for.")
                 drifted |= differs
             if callable(self._residual) and self._drift == "undo":
                 self._undo(np.flatnonzero(drifted), sources)
@@ -737,9 +767,9 @@ class OwnResidual:
             if self._stay_open:
                 _open_work(self._containers).had[self._name, self._residual] = {
                     name: (_who(self.state, name), mask) for name, mask in sources.items()}
-        except _NotAskedFor as error:
+        except NotAskedFor as error:
             self._restore()
-            raise ValueError(
+            raise NotAskedFor(
                 f"{self._name!r}: {error} model.own_sources says which ones are yours. The residual would not "
                 'match the parameters. Ask for this source, too (residual=["line", ...], or in your function that '
                 'picks the sources), or pass residual="full" and do the bookkeeping in your operator.') from None

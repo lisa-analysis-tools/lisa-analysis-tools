@@ -28,6 +28,7 @@ import logging
 import numpy as np
 
 from ..utils.utility import asnumpy
+from .branchview import had_for_restart, take_back_had
 
 logger = logging.getLogger(__name__)
 
@@ -45,12 +46,14 @@ class RestartValues:
         layout: How the walkers are divided (:class:`~lisatools.globalfit.communication.ranks.WalkerBlockLayout`).
         rank: This rank.
         seed: ``general.random_seed``. The random numbers are not handed back to a run with another one.
+        containers: The residuals of this rank. They know which sources an operator with ``stay_open`` has had.
         random: The generator that the operators of this rank get as ``model.random``. ``None`` on the head, where
             the sampler keeps it in the store itself.
     """
 
-    def __init__(self, recipe, layout, rank, seed=None, random=None):
+    def __init__(self, recipe, layout, rank, seed=None, containers=None, random=None):
         self.recipe, self.rank, self.seed, self.random = recipe, int(rank), seed, random
+        self.containers = containers
         ranks = list(layout.compute_ranks)
         self.place = str(ranks.index(self.rank))
         self.walkers = " ".join("{}-{}".format(*layout.block_of(r)) for r in ranks)
@@ -73,7 +76,8 @@ class RestartValues:
 
     def collect_here(self):
         """``(shared, own)`` of this rank, each ``{operator: dict}``."""
-        shared, own = {}, {"random numbers": _numbers_now(self.seed, self.random)}
+        shared, own = {}, {"random numbers": _numbers_now(self.seed, self.random),
+                           "sources that were handed over": had_for_restart(self.containers)}
         for name, operator in _operators(self.recipe).items():
             if name in self.failed:
                 continue
@@ -102,6 +106,7 @@ class RestartValues:
                 except Exception:  # noqa: BLE001 -- it can always begin anew
                     logger.warning("[RESTART] %s cannot use what the store has of it, and begins anew.", name,
                                    exc_info=True)
+        take_back_had(self.containers, own.get("sources that were handed over", {}))
         _numbers_as_then(own.get("random numbers"), self.seed, self.random)
 
     def describe(self, values):

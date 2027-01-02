@@ -2953,7 +2953,7 @@ class GlobalFit:
         self.logger.info("rank %d RNG streams seeded with %d", self.rank, seed)
         return seed
 
-    def _after_restart(self, state, random=None):
+    def _after_restart(self, state, acs, random=None):
         """Give the operators of this rank back what they remembered when the run stopped.
 
         On every rank, when the operators are built and the random numbers are seeded.
@@ -2961,6 +2961,7 @@ class GlobalFit:
         Args:
             state (GFState): The state that the run starts from. What the store had beside the last row
                 comes with it (``gf_restart``) and is taken off.
+            acs (AnalysisContainerArray): The residuals of this rank.
             random: The generator of a computation rank, see
                 :class:`~lisatools.globalfit.restart.RestartValues`.
 
@@ -2969,7 +2970,7 @@ class GlobalFit:
         """
         general = self.curr.general_info
         remembered = RestartValues(self.recipe, self.layout, self.rank,
-                                   seed=getattr(general, "random_seed", None), random=random)
+                                   seed=getattr(general, "random_seed", None), containers=acs, random=random)
         values, state.gf_restart = getattr(state, "gf_restart", None), None
         if values is not None:
             pin_main_device(xp, general.gpus)
@@ -3727,7 +3728,7 @@ class GlobalFit:
             self.fanout.ping()
 
         # The last thing before the first step: after it nothing may draw a random number.
-        remembered = self._after_restart(state)
+        remembered = self._after_restart(state, acs)
         backend.for_restart = lambda: remembered.collect(self.fanout)
 
         if self.curr.general_info.submission_parent_folder is not None:
@@ -3909,7 +3910,7 @@ class GlobalFit:
         )
         from .residual_snapshot import RESIDUAL_SNAPSHOT_OP, walker_residual
 
-        remembered = self._after_restart(state, rank_rng)
+        remembered = self._after_restart(state, acs, rank_rng)
         self.compute_service = ComputeService(
             self.fanout_comm,
             self.layout,

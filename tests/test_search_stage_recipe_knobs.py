@@ -310,7 +310,7 @@ class NoiseModeTest(unittest.TestCase):
                 built.append(kw)
                 self.moves = moves
         with mock.patch("lisatools.globalfit.moves.globalfitmove.MaxLogLCombineMove", _Fake):
-            mv = slot.setup(types.SimpleNamespace(stock_moves={"psd_pe": object(),
+            mv = slot.setup(types.SimpleNamespace(stock_operators={"psd_pe": object(),
                                                                "galfor_pe": object()}))
         self.assertIsInstance(mv, _Fake)
         self.assertTrue(built[0]["restart_each_propose"])
@@ -553,7 +553,7 @@ def _built_rule(desc, **globals_):
     global knobs (whose ``__init__`` lets MAXLOGL_TOL / MAXLOGL_MAX_ITER override
     its constructor arguments -- the reason per-stage values are applied after)."""
     ctx = types.SimpleNamespace(
-        stock_moves={n: types.SimpleNamespace() for n in desc.inner_names})
+        stock_operators={n: types.SimpleNamespace() for n in desc.inner_names})
     with env(**globals_):
         return desc.setup(ctx)
 

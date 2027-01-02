@@ -84,7 +84,7 @@ def main() -> int:
     print(f"[combined] branches: {list(fit.branches)}", flush=True)
     for st in fit.recipe.stages:
         print(f"[combined] stage {st.name:>13s} ({st.kind:>6s}): "
-              f"{[m.name for m in st.moves]}", flush=True)
+              f"{[m.name for m in st.operators]}", flush=True)
     print(f"[combined] source_types: {fit.general.source_types}", flush=True)
 
     if _env_flag("COMBINED_DRY_RUN"):

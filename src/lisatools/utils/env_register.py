@@ -280,7 +280,7 @@ _add("GF_LEGACY_RANK_LAYOUT", FLAG, 0, "The older layout, in which one rank samp
 _add("GF_LAYOUT_DRY_RUN", FLAG, 0, "Print what each rank would do and stop before the data are loaded.")
 _add("{BRANCH}_LIKELIHOOD_FANOUT", FLAG, None,
      "With several ranks for the same walkers: share the likelihoods of this branch out to them. Not set: as the "
-     "move says, which is yes.",
+     "operator says, which is yes.",
      of=(*SOURCES, *NOISE, *BINARIES))
 _add("GB_PROPOSE_ORCHESTRATE", FLAG, 0,
      "Send the steps of the galactic binaries through the code for several ranks also when there is only one. For "
@@ -399,7 +399,7 @@ _add("WDM_PSD_METHOD", str, "layer_calibrated",
      field="general.wdm_psd_method", elsewhere={"noise": None})
 _add("FIT_SGWB", bool, False, "Also fit a stochastic background with a power law.", field="general.fit_sgwb")
 _add("JOINT_NOISE_MOVE", bool, False,
-     "One move for the instrument and the foreground together. Needs `PSD_NTEMPS` equal to `GALFOR_NTEMPS`.",
+     "One operator for the instrument and the foreground together. Needs `PSD_NTEMPS` equal to `GALFOR_NTEMPS`.",
      field="general.joint_noise_move")
 _add("PSD_BUILD_THREADS", int, 1,
      "CPU threads that build the noise of the walkers.",
@@ -429,7 +429,7 @@ _add("{BRANCH}_START_PARAMS", "numbers, with commas", None,
      "alpha, f_1, f_2. Never logarithms.",
      of=("PSD", "GALFOR"))
 _add("{BRANCH}_FIXED_PARAMS", "numbers, with commas", None,
-     "Staged run without noise moves: the fixed noise, in the same form as `PSD_START_PARAMS` and "
+     "Staged run without noise operators: the fixed noise, in the same form as `PSD_START_PARAMS` and "
      "`GALFOR_START_PARAMS`.",
      field="general.fixed_psd_kwargs", of=("PSD", "GALFOR"))
 _add("PSD_TRUTH", "two numbers", None,
@@ -455,7 +455,7 @@ _add("{BRANCH}_INNER_MOVE_KIND", str, {"PSD": None, "GALFOR": None, "SGWB": None
      "from the number of walkers.",
      field="{branch}.inner_move_kind")
 _add("{BRANCH}_EIGEN_REFRESH", int, dict.fromkeys((*NOISE, *SOURCES), 10),
-     "The information matrix is built again after so many calls of the move.",
+     "The information matrix is built again after so many calls of the operator.",
      field="{branch}.eigen_refresh_every")
 _add("{BRANCH}_EIGEN_INFO", str, {"PSD": "expected", "GALFOR": "expected", "SGWB": "ll", "MBH": "gram", "EMRI":
          "gram", "SOBBH": "gram"},
@@ -545,8 +545,8 @@ _add("{BRANCH}_COLD_TO_HOT_EVERY", int, 125,
      "In a search, the cold chain is copied to the hottest temperature after so many steps of a source. 0: never.",
      of=SOURCES)
 _add("{BRANCH}_PERMUTE_EVERY", int, None,
-     "Exchange temperatures between different walkers at every so many-th call of the move. 0: only within a "
-     "walker. Not set: as the move says.",
+     "Exchange temperatures between different walkers at every so many-th call of the operator. 0: only within a "
+     "walker. Not set: as the operator says.",
      of=SOURCES)
 _add("ADDREMOVE_PERMUTE_EVERY", int, None, "The same for black holes, EMRIs and stellar-mass binaries together.")
 _add("EIGEN_TABLES_PERSIST", bool, True,
@@ -824,41 +824,42 @@ _add("GB_USE_GALAXY_PRIOR", bool, True,
 _add("GB_OPT_SNR_LIMIT", float, 5.0,
      "Smallest optimal SNR of a binary. It belongs to the prior.",
      elsewhere={"recipe, in a search": 8.0})
-_add("GB_OPT_SNR_LIMIT_SEARCH", float, None, "The same for the moves of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8.")
+_add("GB_OPT_SNR_LIMIT_SEARCH", float, None,
+     "The same for the operators of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8.")
 _add("GB_OPT_SNR_LIMIT_PE", float, None,
-     "The same for the moves that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5.")
+     "The same for the operators that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5.")
 _add("GB_SNR_REJ_DETECTED", FLAG, 0, "Also refuse binaries whose SNR measured in the data is below the limit.")
 
-_section("Galactic binaries: moves")
+_section("Galactic binaries: operators")
 
 _add("GB_PE_MOVES_STRICT", FLAG, 0,
-     "Moves with `pe` in their name take right posterior samples also in a fit in search mode.",
+     "Operators with `pe` in their name take right posterior samples also in a fit in search mode.",
      elsewhere={"settings": 1})
 _add("GB_SEARCH_IN_MODEL", bool, True,
-     "In a search, a move with steps only, before the one that removes binaries.",
+     "In a search, an operator with steps only, before the one that removes binaries.",
      field="gb.search_in_model")
 _add("GB_SEARCH_PRIOR_REMOVAL", bool, True,
-     "In a search, a move that removes binaries.",
+     "In a search, an operator that removes binaries.",
      field="gb.search_prior_removal")
 _add("GB_SEARCH_PRIOR_REMOVAL_ONLY", bool, True,
-     "This move only removes them. No: it also draws new ones from the prior.",
+     "This operator only removes them. No: it also draws new ones from the prior.",
      field="gb.search_prior_removal_only")
 _add("GB_SEARCH_RJ_REPLACE", bool, False,
-     "In a search, a move that puts a new binary in the place of an old one.",
+     "In a search, an operator that puts a new binary in the place of an old one.",
      field="gb.search_rj_replace")
 _add("GB_PE_RJ_REPLACE", bool, False, "The same while posterior samples are taken.", field="gb.pe_rj_replace")
 _add("GB_RIDGE_GIBBS", FLAG, 1,
-     "A move along the line on which distance, chirp mass and frequency derivative change together and the signal "
+     "Steps along the line on which distance, chirp mass and frequency derivative change together and the signal "
      "stays the same.")
 _add("GB_RIDGE_GIBBS_LEAF_FRACTION", float, 1.0, "Share of the binaries that it moves in each iteration.")
 _add("{BRANCH}_RJ_FLIP_FRACTION", float, None,
-     "Share of the places for binaries at which a birth or a death is tried in one round, for every move. Not set: "
+     "Share of the places for binaries at which a birth or a death is tried in one round, for every operator. Not set: "
      "one of the next two.",
      of=BINARIES)
-_add("GB_SEARCH_RJ_FLIP_FRACTION", float, 0.2, "The same for the moves of a search.")
-_add("GB_PE_RJ_FLIP_FRACTION", float, 0.2, "The same for the moves that take posterior samples.")
+_add("GB_SEARCH_RJ_FLIP_FRACTION", float, 0.2, "The same for the operators of a search.")
+_add("GB_PE_RJ_FLIP_FRACTION", float, 0.2, "The same for the operators that take posterior samples.")
 _add("GB_PE_RJ_DRAW_ONE", FLAG, 0,
-     "While posterior samples are taken, draw one of the birth moves in each iteration. 0: all of them run.")
+     "While posterior samples are taken, draw one of the birth operators in each iteration. 0: all of them run.")
 _add("GB_PE_RJ_FSTAT_FRACTION", float, 0.8, "With it: chance of births from the map of the F-statistic.")
 _add("GB_PE_RJ_WARM_FRACTION", float, 0.0, "Chance of births from the warm start.")
 _add("GB_PE_RJ_PARA_FRACTION", float, 0.0,
@@ -880,7 +881,7 @@ _add("GB_PE_PHASE_MAXIMIZE", FLAG, 0,
      "Let births take the best phase while posterior samples are taken. The samples are then wrong. For tests.",
      use="debug")
 _add("GB_RJ_FSTAT_DIST_BIRTH", FLAG, None,
-     "Births draw the distance around the best one of the F-statistic, and not from the prior. Not set: each move "
+     "Births draw the distance around the best one of the F-statistic, and not from the prior. Not set: each operator "
      "as it was built.")
 _add("GB_RJ_SNR_TRUNC_DIST", FLAG, 1, "With it: do not draw distances at which the SNR would be below the limit.")
 _add("GB_RJ_GROUPED_INMODEL", FLAG, 1,
@@ -895,7 +896,7 @@ _add("GB_RJ_SKIP_CAPPED", FLAG, 1,
 _section("Galactic binaries: steps")
 
 _add("{BRANCH}_NUM_REPEAT_PROPOSALS", int, {"GB": 25, "VGB": 1},
-     "Steps of each binary in one call of a move.",
+     "Steps of each binary in one call of an operator.",
      field="{branch}.num_repeat_proposals")
 _add("{BRANCH}_INMODEL_REPEATS_NEWBORN", int, None,
      "Steps of a binary that was just born. Not set: 200 in a search, else `NUM_REPEAT_PROPOSALS`.",
@@ -929,10 +930,10 @@ _add("GB_INMODEL_OBSERVABLE_FIBER_WEIGHT", float, 0.0,
      "For `observable`: share of the steps along the line on which the signal stays the same. 0: `GB_RIDGE_GIBBS` "
      "does that.")
 _add("{BRANCH}_JUMP_FACTOR", float, None,
-     "For `legacy`: factor on the length of the steps. Not set: as the move says.",
+     "For `legacy`: factor on the length of the steps. Not set: as the operator says.",
      of=("GB",))
 _add("{BRANCH}_STRETCH_PROBABILITY", float, None,
-     "Share of stretch moves among the steps. Not set: as the move says. It also holds for the verification "
+     "Share of stretch moves among the steps. Not set: as the operator says. It also holds for the verification "
      "binaries.",
      of=("GB",))
 _add("GB_INMODEL_EIGEN_AXIS", FLAG, 0, "For `legacy`: one axis of the information matrix in each step.")
@@ -993,7 +994,7 @@ _add("{BRANCH}_INMODEL_POST_GATE_NEWBORN", int, 100,
      of=BINARIES)
 _add("{BRANCH}_INMODEL_POST_GATE_SURVIVOR", int, 0, "The same for binaries that were not just born.", of=BINARIES)
 _add("{BRANCH}_INMODEL_GROUP", bool, False,
-     "Repeat a move with steps only until each walker has converged in each sub-band.",
+     "Repeat an operator with steps only until each walker has converged in each sub-band.",
      of=BINARIES)
 _add("{BRANCH}_INMODEL_GROUP_ITERS", int, 3, "Converged: no rise by `_DLL` in so many rounds.", of=BINARIES)
 _add("{BRANCH}_INMODEL_GROUP_DLL", float, None,
@@ -1011,12 +1012,13 @@ _add("GB_LADDER_RATIO", float, 1.2,
      "Ratio of two neighbouring temperatures in a block `GBSettings` that is set up by itself. The ready-made fits "
      "do not use it.")
 _add("GB_TEMPER_EVERY_PROPOSES", int, 1,
-     "Exchange temperatures after every so many-th call of a move that takes posterior samples.")
-_add("GB_TEMPER_ALL_MOVES", FLAG, 1, "In a search, exchange in all moves with births and deaths, not in one of them.")
+     "Exchange temperatures after every so many-th call of an operator that takes posterior samples.")
+_add("GB_TEMPER_ALL_MOVES", FLAG, 1,
+     "In a search, exchange in all operators with births and deaths, not in one of them.")
 _add("GB_TEMPER_ON_REMOVAL", FLAG, 1,
-     "Without `GB_TEMPER_ALL_MOVES`: exchange in the move that removes binaries, which is the last one.")
+     "Without `GB_TEMPER_ALL_MOVES`: exchange in the operator that removes binaries, which is the last one.")
 _add("{BRANCH}_RUN_FANCY_TEMPERING", FLAG, None,
-     "0: no exchange between different walkers. Not set: as the move says.",
+     "0: no exchange between different walkers. Not set: as the operator says.",
      of=BINARIES)
 _add("{BRANCH}_TEMPER_VERTICAL", bool, False, "Also exchange within a walker, after each step.", of=BINARIES)
 _add("{BRANCH}_TEMPER_CELL_ORDER", str, "band",
@@ -1097,12 +1099,12 @@ _add("GB_FSTAT_PE_REF", str, "random", "The same for posterior samples: `random`
 _add("GB_FSTAT_PE_REF_SEED", int, 0, "Seed for `random`.")
 _add("GB_FSTAT_FIT_WALKERS", int, 1, "Number of walkers whose residuals go into one map.")
 _add("GB_FSTAT_GB_FREE", FLAG, 1,
-     "Put the binaries back into the residual before the map is made. The moves that work on the residual do not do "
-     "that.")
-_add("GB_FSTAT_FIT_PER_MOVE", FLAG, 0, "A map for each move. 0: moves of the same kind share one.")
+     "Put the binaries back into the residual before the map is made. The operators that work on the residual do not "
+     "do that.")
+_add("GB_FSTAT_FIT_PER_MOVE", FLAG, 0, "A map for each operator. 0: operators of the same kind share one.")
 _add("GB_FSTAT_FORCE_REFIT", FLAG, 0, "Make a new map when a run is continued, once.")
 _add("GB_FSTAT_KEEP_NODES", FLAG, None,
-     "Keep the values of the map in memory. Not set: only when a move needs them.",
+     "Keep the values of the map in memory. Not set: only when an operator needs them.",
      use="cluster")
 _add("FSTAT_PEAK_MIN_SNR", float, 8.0,
      "Smallest SNR of a peak that is used. The stages of the staged run have their own.")
@@ -1239,10 +1241,10 @@ _add("GB_WARM_SELF_EVERY_PE", int, 25,
      field="gb.warm_self_every_pe")
 _add("GB_WARM_SELF_LAST_K", int, 50, "Use the last so many rows.", field="gb.warm_self_last_k")
 _add("GB_WARM_SELF_AT_ENTRY", bool, True,
-     "Do it when the move begins. No: on the rank that saves, after a save.",
+     "Do it when the operator begins. No: on the rank that saves, after a save.",
      field="gb.warm_self_at_entry")
 _add("GB_WARM_SELF_ADOPT_LAG", bool, True,
-     "The move that made a new fit still draws from the one before.",
+     "The operator that made a new fit still draws from the one before.",
      field="gb.warm_self_adopt_lag")
 _add("GB_WARM_SELF_SPLIT_SEARCH", "three weights", "0.5,0,0.5",
      "In a search: shares of births from the earlier run, from this run, and from this run without the binaries "
@@ -1323,7 +1325,7 @@ _add("GB_SEARCH_STAGE_MIN_ITERS", int, 20,
      "With it: the second part begins when the number did not change for so many iterations.",
      field="gb.search_stage_min_iters")
 _add("GB_OPT_SNR_LIMIT_SEARCH_COARSE", float, None,
-     "With it: smallest SNR in the first part. Not set: that of the move.",
+     "With it: smallest SNR in the first part. Not set: that of the operator.",
      field="gb.opt_snr_limit_search_coarse")
 _add("GB_OPT_SNR_LIMIT_SEARCH_FINE", float, 5.0,
      "With it: smallest SNR in the second part.",
@@ -1338,7 +1340,7 @@ _add("GB_RJ_BAND_SHUTOFF_RESET_ITERS", int, 10, "After so many iterations, open 
 _add("GB_RJ_BAND_SHUTOFF_NOISE_TOL", float, 1e-3, "Changed: a parameter of the noise by more than this share.")
 _add("GB_RJ_BAND_SHUTOFF_EPOCH_REVIVE", FLAG, 0, "Open them again with every new map of the F-statistic.")
 _add("GB_COLD_RESEED_EVERY", int, 0,
-     "In the move that replaces binaries: start the hottest temperature again from the cold chain after so many "
+     "In the operator that replaces binaries: start the hottest temperature again from the cold chain after so many "
      "iterations. 0: never.")
 _add("GB_COLD_RESEED_REPLACE_PASSES", int, 3, "With it: rounds of replacing before that.")
 
@@ -1373,7 +1375,7 @@ _section("The staged run")
 
 _add("COMBINED_SMOKE", FLAG, 0, "A small run with all stages, for a test.", use="debug")
 _add("COMBINED_DRY_RUN", FLAG, 0, "Put the fit together and stop.", use="debug")
-_add("GF_PRINT_RECIPE", FLAG, 0, "Print the stages with their moves and stop, as `--print-recipe`.", use="debug")
+_add("GF_PRINT_RECIPE", FLAG, 0, "Print the stages with their operators and stop, as `--print-recipe`.", use="debug")
 _add("NULL_CHECK_ONLY", bool, False,
      "Compute the log-likelihood of the start and stop. With all sources at the true values it has to be that of "
      "the noise alone.",
@@ -1405,7 +1407,7 @@ _add("GB_SEARCH_{N}_SOURCE_EVERY", int, None,
 _add("GB_SEARCH_{N}_OPT_SNR", float, {"2": 5.0, "3": 5.0},
      "Smallest optimal SNR of a binary in this stage. Stage 1 has 8.")
 _add("GB_SEARCH_{N}_PRIOR_BIRTHS", bool, {"1": False, "2": True, "3": True},
-     "The move that removes binaries also draws new ones from the prior.")
+     "The operator that removes binaries also draws new ones from the prior.")
 _add("GB_SEARCH_{N}_NOISE_MODE", str, None,
      "The noise in this stage: `fixed`, `interleaved` (searched several times in an iteration) or `cycle_end` (at "
      "its end, until it has converged). Not set: `fixed`, and `interleaved` in stage 3.",
@@ -1423,17 +1425,18 @@ _add("GB_SEARCH_SAMPLE_NOISE_ALL_STAGES", FLAG, 0, "`interleaved` in all three s
 _add("GB_SEARCH_NOISE_CHECKS", int, 1, "As `NOISE_SEARCH_CHECKS`, for the noise within these stages.")
 _add("GB_SEARCH_NOISE_ITERS_PER_STEP", int, 0, "As `MAXLOGL_ITERS_PER_STEP`, for the same. 0: the same number.")
 _add("GB_SEARCH_LEGS", FLAG, 0,
-     "Store a row after each group of moves, and not only after all of them. A run that is stopped then loses less.")
-_add("GB_SEARCH_DROP_MOVES", "names", "", "Leave these moves out of the search stages.")
-_add("GB_SEARCH_INMODEL_AFTER_REMOVAL", bool, True, "Take steps after the move that removes binaries.")
-_add("GB_SEARCH_IN_MODEL_REPLACE", bool, False, "Take steps after the move that replaces them.")
+     "Store a row after each group of operators, and not only after all of them. A run that is stopped then loses "
+     "less.")
+_add("GB_SEARCH_DROP_MOVES", "names", "", "Leave these operators out of the search stages.")
+_add("GB_SEARCH_INMODEL_AFTER_REMOVAL", bool, True, "Take steps after the operator that removes binaries.")
+_add("GB_SEARCH_IN_MODEL_REPLACE", bool, False, "Take steps after the operator that replaces them.")
 _add("STAGE_REPLICA_PE", FLAG, 1, "A stage before the last one that takes samples until nothing drifts any more.")
 _add("REPLICA_PE_WINDOW", int, 10, "For it: look at the last so many rows.")
 _add("REPLICA_PE_LEAF_TOL", float, 10.0, "For it: the number of binaries may change by this much.")
 _add("REPLICA_PE_LNL_TOL", float, 100.0, "For it: the log-likelihood may change by this much.")
 _add("REPLICA_PE_MIN_ITERS", int, None, "For it: at least so many iterations. Not set: `REPLICA_PE_WINDOW`.")
-_add("FULL_PE_WEIGHTED_CYCLE", FLAG, 1, "Last stage: draw in each iteration which moves run, as many as there are.")
-_add("FULL_PE_RANDOM_CHOICE", FLAG, 0, "Last stage: one move, drawn at random, in each iteration.")
+_add("FULL_PE_WEIGHTED_CYCLE", FLAG, 1, "Last stage: draw in each iteration which operators run, as many as there are.")
+_add("FULL_PE_RANDOM_CHOICE", FLAG, 0, "Last stage: one operator, drawn at random, in each iteration.")
 _add("GF_PERSIST_STAGE_START", bool, False,
      "A stage of a run that is continued goes on counting its iterations, and does not begin at 0.")
 
@@ -1755,7 +1758,7 @@ _add("{BRANCH}_CHECK_LL", "1, 0 or strict", None,
      of=SOURCES)
 _add("ADDREMOVE_CHECK_LL", "1, 0 or strict", 1, "The same for black holes, EMRIs and stellar-mass binaries together.")
 _add("{BRANCH}_CHECK_LL_EVERY", int, None,
-     "With it: only at every so many-th time. Not set: as the move says.",
+     "With it: only at every so many-th time. Not set: as the operator says.",
      of=SOURCES)
 _add("{BRANCH}_CHECK_LL_TOL", float, {"MBH": 0.5, "EMRI": 1.0, "SOBBH": 0.5}, "With it: the largest difference.")
 _add("{BRANCH}_CHECK_LL_MM", float, {"EMRI": 3e-4}, "With it: also allow this share of the SNR squared.")
@@ -1763,7 +1766,7 @@ _add("ADDREMOVE_ROUNDTRIP", FLAG, None, "Check that subtracting a source and add
 _add("GF_RESIDUAL_CHECK", float, 0.0,
      "Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the "
      "largest number in the data; another number: to this fraction. Slow.")
-_add("GF_SUBSTATE_CHECK", FLAG, 1, "Check after each move that the two copies of the cold chain are the same.")
+_add("GF_SUBSTATE_CHECK", FLAG, 1, "Check after each operator that the two copies of the cold chain are the same.")
 _add("GB_CELL_LL_CREDIT", FLAG, 1,
      "Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the "
      "steps.")
